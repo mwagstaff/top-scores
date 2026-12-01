@@ -26100,6 +26100,257 @@ app.get(`${API_PREFIX}/matches/:matchId/player-stats`, async (req, res) => {
   }
 });
 
+function livePlayerNameScore(name, element) {
+  const lookup = lineupPlayerNameLookup(name);
+  return Math.max(lineupPlayerNameMatchScore(lookup, lineupPlayerNameLookup(normalizedPlayerName(element))),
+    lineupPlayerNameMatchScore(lookup, lineupPlayerNameLookup(element.web_name)));
+}
+
+function livePlayerElement(name, elements) {
+  // An exact name or matching initial and surname is required. Reject tied identities.
+  const ranked = elements.map(element => ({ element, score: livePlayerNameScore(name, element) }))
+    .filter(candidate => candidate.score >= 3).sort((a, b) => b.score - a.score);
+  return ranked.length && ranked[0].score !== ranked[1]?.score ? ranked[0].element : null;
+}
+
+function currentFixturePlayerStats(match, row, element, context) {
+  const stats = row ? bsdPlayerMatchStats(row) : {};
+  const result = { match, stats, fpl_points: null };
+  if (!element) return result;
+  const teamName = id => context.teams.find(team => team.id === id)?.name;
+  const fixtures = context.fixtures.filter(fixture => fixture.event === context.gameweek &&
+    (fixture.team_h === element.team || fixture.team_a === element.team));
+  const fixture = fixtures.find(fixture => Date.parse(fixture.kickoff_time) === Date.parse(match.kickoff_at) &&
+    watchabilityTeamNamesMatch(teamName(fixture.team_h), match.home_team) &&
+    watchabilityTeamNamesMatch(teamName(fixture.team_a), match.away_team));
+  if (!fixture) return result;
+
+  const live = context.live?.elements?.find(e => e.id === element.id);
+  const breakdown = live?.explain?.find(entry => entry.fixture === fixture.id)?.stats;
+  for (const [key, identifier] of [["minutes_played", "minutes"], ["goals", "goals_scored"],
+    ["goal_assist", "assists"], ["saves", "saves"]]) {
+    const value = breakdown?.find(s => s.identifier === identifier)?.value ??
+      (fixtures.length === 1 ? live?.stats?.[identifier] : null);
+    if (stats[key] == null && Number.isFinite(value)) stats[key] = value;
+  }
+  if (breakdown?.length && breakdown.every(s => Number.isFinite(s.points))) {
+    result.fpl_points = breakdown.reduce((total, s) => total + s.points, 0);
+  } else if (fixtures.length === 1 && Number.isFinite(live?.stats?.total_points)) {
+    result.fpl_points = live.stats.total_points;
+  }
+  return result;
+}
+
+function liveMatchPlayers(match, lineup, stats) {
+  const players = new Map();
+  for (const side of ["home", "away"]) {
+    const team = lineup?.lineup_status === "confirmed" && lineup.lineups?.[side];
+    for (const player of [...(team?.players || []), ...(team?.substitutes || [])]) {
+      if (player.id != null) players.set(String(player.id), { name: player.name, team: match[side + "_team"] });
+    }
+  }
+  for (const row of stats) {
+    if (row.player_id == null) continue;
+    const id = String(row.player_id);
+    const side = ["home", "away"].find(side => String(row.team_id) === match[side + "_team_id"]);
+    const player = players.get(id) || { name: row.player_name, team: side && match[side + "_team"] };
+    players.set(id, { ...player, row });
+  }
+  for (const side of ["home", "away"]) {
+    const team = match[side + "_team"];
+    for (const field of ["goal_scorers", "yellow_cards", "red_cards"]) {
+      for (const event of match[side + "_" + field] || []) {
+        if (!event.id_player) continue;
+        const id = String(event.id_player);
+        const player = players.get(id) || { name: event.player, team };
+        if (field === "goal_scorers" && event.goal_times?.length && player.row?.goals == null) {
+          player.row = { ...player.row, goals: event.goal_times.length };
+        }
+        players.set(id, player);
+      }
+    }
+    for (const assist of match[side + "_assists"] || []) {
+      const named = [...players.values()].filter(p => p.team === team && p.name === assist.player);
+      if (named.length === 1 && assist.assist_times?.length && named[0].row?.goal_assist == null) {
+        named[0].row = { ...named[0].row, goal_assist: assist.assist_times.length };
+      }
+    }
+  }
+  return players;
+}
+
+async function currentPlayerMatch(playerID, fantasy) {
+  const matches = (await getBsdMatchesForServing()).filter(match => isInProgressMatchStatus(match.score_status));
+  const elements = cachedFantasyBootstrap?.elements || [];
+  const element = fantasy && elements.find(e => String(e.id) === playerID);
+  if (!matches.length || (fantasy && !element)) return { match: null };
+
+  const context = { teams: cachedFantasyBootstrap?.teams || [], fixtures: cachedFantasyFixtures,
+    gameweek: fantasyBootstrapCurrentEvent?.id, live: cachedFantasyEventLive };
+  const query = { _id: { $in: matches.map(match => String(match.match_details_id)) } };
+  const [lineups, performances] = await Promise.all([
+    getBsdRecords("bsd_lineups", query), getBsdRecords("bsd_player_stats", query),
+  ]);
+  for (const match of matches) {
+    const id = String(match.match_details_id);
+    const lineup = lineups.find(doc => String(doc._id) === id)?.payload;
+    const stats = performances.find(doc => String(doc._id) === id)?.payload?.player_stats || [];
+    const players = liveMatchPlayers(match, lineup, stats);
+    if (!fantasy) {
+      const player = players.get(playerID);
+      if (!player) continue;
+      const team = context.teams.find(team => watchabilityTeamNamesMatch(player.team, team.name));
+      const fpl = team && livePlayerElement(player.name, elements.filter(e => e.team === team.id));
+      return currentFixturePlayerStats(match, player.row, fpl, context);
+    }
+    const team = context.teams.find(t => t.id === element.team);
+    const clubPlayers = elements.filter(e => e.team === element.team);
+    const candidates = [...players].filter(([, p]) => livePlayerNameScore(p.name, element) >= 3);
+    const verified = [];
+    for (const [bsdID, player] of candidates) {
+      if (livePlayerElement(player.name, clubPlayers)?.id !== element.id) continue;
+      if (!watchabilityTeamNamesMatch(team?.name, player.team)) {
+        // A national team's lineup carries a different team from the FPL club.
+        const [record] = await getBsdRecords("bsd_players", { _id: bsdID });
+        if (!watchabilityTeamNamesMatch(team?.name, record?.payload?.current_team?.name)) continue;
+      }
+      verified.push(player);
+    }
+    if (verified.length === 1) return currentFixturePlayerStats(match, verified[0].row, element, context);
+  }
+  return { match: null };
+}
+
+// The profile can opt into a completed appearance. Older clients expect an empty
+// live-match response after full time.
+function previousFantasyAppearance(matches, history, fixtures, teams) {
+  const played = history.filter(row => row.minutes > 0).sort((a, b) => Date.parse(b.kickoff_time) - Date.parse(a.kickoff_time));
+  for (const row of played) {
+    const fixture = fixtures.find(f => f.id === row.fixture);
+    if (!fixture) continue;
+    const home = teams.find(t => t.id === fixture.team_h)?.name;
+    const away = teams.find(t => t.id === fixture.team_a)?.name;
+    const match = matches.find(m => Date.parse(m.kickoff_at) === Date.parse(fixture.kickoff_time) &&
+      isFinishedMatchStatus(m.score_status) && watchabilityTeamNamesMatch(home, m.home_team) &&
+      watchabilityTeamNamesMatch(away, m.away_team));
+    if (match) return { match, stats: bsdPlayerMatchStats({ minutes_played: row.minutes,
+      goals: row.goals_scored, goal_assist: row.assists, saves: row.saves }), fpl_points: row.total_points ?? null };
+  }
+  return null;
+}
+
+async function bsdPlayerForFantasyElement(element, teamName) {
+  const team = currentTeamCatalogSnapshot().teams.find(t => watchabilityTeamNamesMatch(t.name, teamName));
+  const teamID = team?.source_team_ids?.find(id => /^\d+$/.test(id));
+  if (!teamID) return null;
+  const { squad } = await getCachedOrFetchTeamSquad(teamID);
+  const candidates = teamSquadPlayers(squad).map(player => ({ player, score: livePlayerNameScore(player.name, element) }))
+    .filter(p => p.score >= 3).sort((a, b) => b.score - a.score);
+  return candidates.length && candidates[0].score !== candidates[1]?.score ? String(candidates[0].player.id) : null;
+}
+
+async function previousBsdAppearance(playerID, matches) {
+  let historyError;
+  const history = await require("./bsd_player_performance").getPlayerPerformance(playerID).catch(error => {
+    historyError = error;
+    return { matches: [] };
+  });
+  const last = history.matches[0];
+  // The history feed can lag the final whistle. Check newer settled match stats already held locally.
+  const newer = matches.filter(m => isFinishedMatchStatus(m.score_status) &&
+    (!last || Date.parse(m.kickoff_at) > Date.parse(last.date))).sort((a, b) => Date.parse(b.kickoff_at) - Date.parse(a.kickoff_at));
+  if (newer.length) {
+    const ids = [playerID, Number(playerID)];
+    const events = { $in: newer.map(m => m.match_details_id) };
+    const [statsDocs, starts, substitutions] = await Promise.all([
+      getBsdRecords("bsd_player_stats", { _id: events,
+        "payload.player_stats": { $elemMatch: { player_id: { $in: ids }, minutes_played: { $gt: 0 } } } }),
+      getBsdRecords("bsd_lineups", { _id: events, "payload.lineup_status": "confirmed",
+        $or: ["home", "away"].map(side => ({ [`payload.lineups.${side}.players.id`]: { $in: ids } })) }, { projection: { _id: 1 } }),
+      getBsdRecords("bsd_incidents", { _id: events, "payload.incidents.player_in_id": { $in: ids } }, { projection: { _id: 1 } }),
+    ]);
+    const played = new Set([...starts, ...substitutions].map(doc => String(doc._id)));
+    const byID = new Map(statsDocs.map(doc => [String(doc._id), doc.payload.player_stats]));
+    for (const match of newer) {
+      const row = byID.get(match.match_details_id)?.find(p => String(p.player_id) === playerID);
+      const player = liveMatchPlayers(match, null, row ? [row] : []).get(playerID);
+      if (player || played.has(match.match_details_id)) {
+        return { match, stats: player?.row ? bsdPlayerMatchStats(player.row) : {}, fpl_points: null };
+      }
+    }
+  }
+  if (!last && historyError) throw historyError;
+  if (!last) return null;
+  let match = matches.find(m => m.match_details_id === last.event_id) || last.match;
+  if (!match) {
+    const [record] = await getBsdRecords("bsd_history_events", { _id: last.event_id });
+    if (record?.payload) match = require("./bsd_adapter").bsdEventToCanonicalMatch(record.payload);
+  }
+  return match ? { match, stats: last.stats, fpl_points: null, details_available: !!last.match } : null;
+}
+
+async function previousPlayerMatch(playerID, fantasy) {
+  const matches = await getBsdMatchesForServing();
+  const teams = cachedFantasyBootstrap?.teams || [];
+  let element = fantasy && cachedFantasyBootstrap?.elements?.find(e => String(e.id) === playerID);
+  if (!fantasy && cachedFantasyBootstrap) {
+    const [record] = await getBsdRecords("bsd_players", { _id: playerID });
+    const player = record?.payload;
+    const team = player && teams.find(t => watchabilityTeamNamesMatch(t.name, player.current_team?.name || player.team));
+    if (team) element = livePlayerElement(player.name, cachedFantasyBootstrap.elements.filter(e => e.team === team.id));
+  }
+  const bsdID = fantasy ? element && bsdPlayerForFantasyElement(element, teams.find(t => t.id === element.team)?.name) : playerID;
+  const [bsd, fpl] = await Promise.allSettled([
+    Promise.resolve(bsdID).then(id => id && previousBsdAppearance(id, matches)),
+    element && fetchFantasyRemoteJSON(`https://fantasy.premierleague.com/api/element-summary/${element.id}/`,
+      "fpl_player_history").then(p => previousFantasyAppearance(matches, p.history, cachedFantasyFixtures, teams)),
+  ]);
+  if (!bsd.value && !fpl.value && (bsd.status === "rejected" || fpl.status === "rejected")) {
+    throw bsd.reason || fpl.reason;
+  }
+  return latestPlayerAppearance(bsd.value, fpl.value);
+}
+
+function latestPlayerAppearance(bsd, fpl) {
+  if (!bsd) return fpl || { match: null };
+  if (!fpl) return bsd;
+  if (fpl.match.match_details_id === bsd.match.match_details_id) {
+    const stats = { ...fpl.stats };
+    for (const [key, value] of Object.entries(bsd.stats)) {
+      if (value != null) stats[key] = value;
+    }
+    return { ...bsd, stats, fpl_points: fpl.fpl_points };
+  }
+  return Date.parse(fpl.match.kickoff_at) > Date.parse(bsd.match.kickoff_at) ? fpl : bsd;
+}
+
+const previousPlayerMatches = new Map();
+function cachedPreviousPlayerMatch(playerID, fantasy) {
+  const key = (fantasy ? "fpl:" : "bsd:") + playerID;
+  const cached = previousPlayerMatches.get(key);
+  if (cached && cached.expires > Date.now()) return cached.request;
+  const request = previousPlayerMatch(playerID, fantasy).catch(error => {
+    if (previousPlayerMatches.get(key)?.request === request) previousPlayerMatches.delete(key);
+    throw error;
+  });
+  previousPlayerMatches.set(key, { request, expires: Date.now() + 60000 });
+  if (previousPlayerMatches.size > 512) previousPlayerMatches.delete(previousPlayerMatches.keys().next().value);
+  return request;
+}
+
+app.get(`${API_PREFIX}/players/:playerId/live-match`, async (req, res) => {
+  if (!/^\d+$/.test(req.params.playerId)) return res.status(400).json({ error: "Invalid player id." });
+  res.set("Cache-Control", "no-store");
+  try {
+    const fantasy = req.query.source === "fpl";
+    const live = await currentPlayerMatch(req.params.playerId, fantasy);
+    res.json(live.match || req.query.previous !== "1" ? live : await cachedPreviousPlayerMatch(req.params.playerId, fantasy));
+  } catch (error) {
+    console.warn("[API] Live player match unavailable:", error.message);
+    res.status(503).json({ error: "Live player match temporarily unavailable." });
+  }
+});
+
 app.get(`${API_PREFIX}/players/:playerId/matches`, async (req, res) => {
   const id = String(req.params.playerId || "");
   if (!/^\d+$/.test(id)) return res.status(400).json({ error: "Invalid player id." });
@@ -33997,6 +34248,7 @@ module.exports = {
     normalizeManagerPayload,
     normalizeManagerCareerPayload,
     normalizeTeamManagerPayload,
+    livePlayerElement, liveMatchPlayers, currentFixturePlayerStats, previousFantasyAppearance, latestPlayerAppearance,
     playerDetailsPayloadFromMatchLineups,
     withConfiguredMatchDetailsPlayerImages,
     withConfiguredPlayerDetailsImage,

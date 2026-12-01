@@ -818,6 +818,14 @@ struct APIClient {
         return try await Self.decodeResponse(MatchCommentaryPayload.self, from: data, operation: "match_commentary")
     }
 
+    func fetchPlayerLiveMatch(playerID: String, fantasy: Bool) async throws -> PlayerLiveMatch {
+        let query = [URLQueryItem(name: "previous", value: "1")] + (fantasy ? [URLQueryItem(name: "source", value: "fpl")] : [])
+        let request = try buildRequest(path: "players/\(playerID)/live-match", queryItems: query)
+        let (data, http) = try await performRequest(request, operation: "player_live_match", maxAttempts: 1)
+        try validateSuccess(http, data: data, operation: "player_live_match")
+        return try JSONDecoder().decode(PlayerLiveMatch.self, from: data)
+    }
+
     func fetchPlayerMatchHistory(playerId: String) async throws -> PlayerMatchHistoryResponse {
         let request = try buildRequest(path: "players/\(playerId)/matches", queryItems: [])
         let (data, http) = try await performRequest(request, operation: "player_history")

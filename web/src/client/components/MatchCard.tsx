@@ -1,3 +1,4 @@
+import { PlayerLiveMatch } from "./PlayerLiveMatch";
 import { NextGoalCard } from "./NextGoalCard";
 import { buildPlayerNameLookup, matchPlayerNameLookup, type MatchPlayerNameLookup } from '../matchPlayerNames';
 import { MatchAnalysisCard } from "./MatchAnalysisCard";
@@ -1182,6 +1183,8 @@ export function PlayerDetailsDialog({ player, onClose }: { player: MatchLineupPl
           </div>
           <PlayerDetailsPhoto player={player} display={display} />
         </div>
+
+        {player.idPlayer && <PlayerLiveMatch key={player.idPlayer} playerID={player.idPlayer} />}
 
         {!display && !error && <div className="player-details-loading">Loading player details…</div>}
         {error && <div className="player-details-loading">{error}</div>}

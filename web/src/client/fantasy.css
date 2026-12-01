@@ -306,13 +306,7 @@
 .fpl-game small:not(.live-clock) { display: flex; justify-content: center; align-items: center; gap: 4px; white-space: nowrap; color: #91a3b8; }
 .fpl-game span { overflow-wrap: anywhere; }
 .fpl-game strong, .fpl-game-points { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.fpl-game-points { text-align: center; border-radius: 20px; color: white; padding: 3px 6px; font-size: 11px; }
 .fpl-rival .trend-up { color: #29ca70; }
 .fpl-rival .trend-down { color: #fa6c75; }
 
-.fpl-game-points[data-colour="red"] { background: #ab2c2a; }
-.fpl-game-points[data-colour="orange"] { background: #ed873f; color: #291406; }
-.fpl-game-points[data-colour="amber"] { background: #f2ba48; color: #281d06; }
-.fpl-game-points[data-colour="light-green"] { background: #9ad984; color: #12250e; }
-.fpl-game-points[data-colour="green"] { background: #13763d; }
 .fpl-sub-off { background: #b81838; color: white; border-radius: 50%; width: 16px; height: 16px; justify-content: center; font-weight: bold; }

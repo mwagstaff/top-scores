@@ -55,6 +55,7 @@ export const FixtureRow = memo(function FixtureRow({
   compactTV = false,
   showDetails = false,
   highlighted = false,
+  linkToMatch = true,
 }: {
   match: Match;
   showBroadcast?: boolean;
@@ -62,6 +63,7 @@ export const FixtureRow = memo(function FixtureRow({
   compactTV?: boolean;
   showDetails?: boolean;
   highlighted?: boolean;
+  linkToMatch?: boolean;
 }) {
   const live = isMatchLive(match);
   const abandoned = isMatchAbandoned(match);
@@ -118,7 +120,7 @@ export const FixtureRow = memo(function FixtureRow({
   }, [showDetails]);
   return (
     <div className={`fixture-row app-fixture${live ? " is-live" : ""}${abandoned ? " is-abandoned" : ""}${highlighted ? " is-highlighted" : ""}`}>
-      <Link to={matchPath(match)} state={{ match }} className="fixture-details-link" aria-label={`Match details: ${match.homeTeam} v ${match.awayTeam}`} />
+      {linkToMatch && <Link to={matchPath(match)} state={{ match }} className="fixture-details-link" aria-label={`Match details: ${match.homeTeam} v ${match.awayTeam}`} />}
       <div className="fixture-match-line">
         <TeamCrest name={match.homeTeam} shortName={match.homeShortName} />
         <Link to={teamPath(match.homeTeam, match.homeTeamId, match.league)} className="fixture-home-name" title={match.homeTeam}>

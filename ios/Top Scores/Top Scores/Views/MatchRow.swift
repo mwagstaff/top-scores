@@ -1896,7 +1896,7 @@ struct FantasySquadMembershipLookup {
     }
 }
 
-private func fantasyPointsHeatmapColor(_ points: Int) -> Color {
+func fantasyPointsHeatmapColor(_ points: Int) -> Color {
     switch points {
     case ..<1:
         return Color(red: 0.78, green: 0.16, blue: 0.14)

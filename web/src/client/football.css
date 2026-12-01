@@ -2192,3 +2192,29 @@ a.match-h2h-row:hover { text-decoration: underline; }
 @media (hover: none) and (pointer: coarse) {
   .key-hint, [data-key-hint]::after, .match-keyboard-guide, .competition-keyboard-guide { display: none; }
 }
+
+.player-live-match {
+  container-type: inline-size;
+  border-radius: 1rem;
+  background: rgba(128, 154, 176, 0.12);
+}
+.player-details-card > .player-live-match {
+  margin: 1rem 1rem 0;
+}
+.player-live-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem 1rem;
+  font-size: 0.875rem;
+}
+.player-live-stats:not(:empty) { padding: 0 0.75rem 0.75rem; }
+
+.fpl-game-points { text-align: center; border-radius: 20px; color: white; padding: 3px 6px; font-size: 11px; }
+.fpl-game-points[data-colour="red"] { background: #ab2c2a; }
+.fpl-game-points[data-colour="orange"] { background: #ed873f; color: #291406; }
+.fpl-game-points[data-colour="amber"] { background: #f2ba48; color: #281d06; }
+.fpl-game-points[data-colour="light-green"] { background: #9ad984; color: #12250e; }
+.fpl-game-points[data-colour="green"] { background: #13763d; }
+.player-live-match h4 { margin: 0; padding: .75rem 1rem 0; font-size: .9rem; }

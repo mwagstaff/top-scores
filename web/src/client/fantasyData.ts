@@ -76,3 +76,11 @@ export function sortSquads(squads: Squad[], total = false): Squad[] {
 }
 
 export const playerImageCandidates = (player: Player) => [playerImage(player), `https://resources.premierleague.com/premierleague/photos/players/110x140/p${player.code}.png`];
+
+export function pointsColour(points: number) {
+  if (points < 1) return 'red';
+  if (points <= 2) return 'orange';
+  if (points <= 4) return 'amber';
+  if (points <= 7) return 'light-green';
+  return 'green';
+}

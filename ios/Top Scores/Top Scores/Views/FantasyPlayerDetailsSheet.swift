@@ -71,7 +71,11 @@ struct FantasyPlayerDetailsSheet: View {
                 } else if let details {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
-                            premiumPlayerHeader(details)
+                            PlayerLiveMatchHeader(playerID: canLoadLiveDetails ? String(selection.player.elementID) : nil,
+                                apiBaseURL: apiBaseURL, fantasy: true) {
+                                premiumPlayerHeader(details)
+                            }
+                            .id(selection.id)
                             if details.hasStatusUpdateContent {
                                 availabilitySection(details)
                             }

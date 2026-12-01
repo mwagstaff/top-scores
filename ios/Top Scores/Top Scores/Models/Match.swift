@@ -222,6 +222,13 @@ nonisolated struct MatchPerformanceResponse: Decodable, Sendable {
     let players: [Player]
 }
 
+nonisolated struct PlayerLiveMatch: Decodable, Sendable {
+    let match: Match?
+    let stats: MatchPlayerStats?
+    let fpl_points: Int?
+    let details_available: Bool?
+}
+
 nonisolated struct PlayerMatchHistoryResponse: Decodable, Sendable {
     let matches: [PlayerMatchHistory]
 }

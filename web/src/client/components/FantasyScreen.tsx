@@ -1,3 +1,5 @@
+import { pointsColour } from "../fantasyData";
+import { PlayerLiveMatch } from "./PlayerLiveMatch";
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { managerInitials, seasonTotal, sortSquads, visibleLeagues, fetchFantasy, money, parseFplID, playerImageCandidates, teamName, type LeagueData, type Player, type PlayerData, type Preferences, type Profile, type Squad, type SquadPlayer } from '../fantasyData';
@@ -268,13 +270,7 @@ function matchContribution(match: Match, squad?: Squad) {
   return names.length ? { names, points } : null;
 }
 
-function pointsColour(points: number) {
-  if (points < 1) return 'red';
-  if (points <= 2) return 'orange';
-  if (points <= 4) return 'amber';
-  if (points <= 7) return 'light-green';
-  return 'green';
-}
+
 
 function TodaysGames({ squad, date, games }: { squad?: Squad; date: string; games: { data?: Match[]; error?: string } }) {
   const matches = (games.data || []).filter(match => match.date === date && match.league === 'Premier League')
@@ -359,6 +355,7 @@ function PlayerPanel({ id, ownSquad, rivals, picksComplete, onClose }: {
   return <dialog className={`fpl-player-panel${tab === 'comparison' ? ' fpl-panel-wide' : ''}`} ref={panel} aria-labelledby="fpl-player-title" onCancel={e => { e.preventDefault(); onClose(); }}><div className="fpl-panel-inner"><div className="fpl-section-heading"><h2 id="fpl-player-title">{p ? `${p.first_name} ${p.second_name}` : 'Player details'}</h2><button autoFocus onClick={onClose} aria-label="Close player details">×</button></div>
     {state.error && <p role="alert">{state.error} <button onClick={state.retry}>Retry</button></p>}{state.loading && <p role="status">Loading player analysis…</p>}
     {data && p && <><div className="fpl-player-hero"><PlayerPortrait key={p.code} player={p} /><div><p>{teamName(data.teams, p.team)}</p><strong>{money(p.now_cost)}</strong></div></div>
+      <PlayerLiveMatch key={id} playerID={String(id)} fantasy />
       {owners.length > 0 && <section aria-label="Picked by"><h3>Picked by</h3>
         <ul className="fpl-manager-strip fpl-picked-by">{owners.map(({ profile }) => <li className={profile.id === ownSquad?.profile.id && owners.length > 1 ? "fpl-manager-pill has-rival-separator" : "fpl-manager-pill"} key={profile.id}>
           <ManagerBadge profile={profile} /><span>{profile.id === ownSquad?.profile.id ? 'You' : [profile.player_first_name, profile.player_last_name].filter(Boolean).join(' ') || profile.name}</span>

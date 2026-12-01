@@ -4352,6 +4352,69 @@ private struct PlayerDetailsSheet: View {
     }
 }
 
+struct PlayerLiveMatchHeader<Header: View>: View {
+    let playerID: String?
+    let apiBaseURL: String
+    var fantasy = false
+    @ViewBuilder let header: () -> Header
+    @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var preferences: PreferencesStore
+    @EnvironmentObject private var fantasyViewModel: FantasyViewModel
+    @AppStorage(AppGroupConfig.fantasyManagerEntryIDKey) private var managerID = ""
+    @State private var live: PlayerLiveMatch?
+
+    var body: some View {
+        VStack(spacing: 14) {
+            header()
+            if let live, let match = live.match {
+                VStack(spacing: 6) {
+                    Text(match.isFinished ? "Previous appearance" : "Live match").font(.subheadline.bold())
+                    let row = MatchesListRowLabel(match: match, isFixtureMode: !match.isFinished, apiBaseURL: apiBaseURL,
+                        rowPreferences: MatchRowPreferences(preferences: preferences, hasFantasyManagerEntry: !managerID.isEmpty),
+                        fantasyContext: fantasyViewModel.matchRowContext)
+                    if live.details_available == false {
+                        row
+                    } else {
+                        NavigationLink { MatchDetailView(match: match) } label: { row }
+                            .buttonStyle(.plain)
+                    }
+                    let metrics = [
+                        live.stats?.minutesPlayed.map { "Minutes \($0)" },
+                        live.stats?.goals.map { "Goals \($0)" },
+                        live.stats?.assists.map { "Assists \($0)" },
+                        live.stats?.saves.flatMap { $0 > 0 ? "Saves \($0)" : nil },
+                    ].compactMap { $0 }
+                    if !metrics.isEmpty {
+                        Text(metrics.joined(separator: " · ")).font(.subheadline.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                    }
+                    if let points = live.fpl_points {
+                        Text("FPL points \(points)").font(.caption.bold())
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .foregroundStyle(points < 1 ? Color.white : .black)
+                            .background(fantasyPointsHeatmapColor(points), in: Capsule())
+                    } else if metrics.isEmpty && !match.isFinished {
+                        Text("Waiting for player stats…").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(10)
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .environment(\.colorScheme, .dark)
+            }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active, let playerID, let url = URL(string: apiBaseURL) else { return }
+            let client = APIClient(baseURL: url)
+            while !Task.isCancelled {
+                let updated = try? await client.fetchPlayerLiveMatch(playerID: playerID, fantasy: fantasy)
+                guard !Task.isCancelled else { return }
+                live = updated
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            }
+        }
+    }
+}
+
 struct PlayerDetailsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -4398,7 +4461,8 @@ struct PlayerDetailsView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
-                hero
+                PlayerLiveMatchHeader(playerID: player.idPlayer, apiBaseURL: apiBaseURL) { hero }
+                    .id(player.idPlayer)
 
                 if let stats = player.matchStats ?? history.first(where: { $0.event_id == matchID })?.stats, (stats.minutesPlayed ?? 0) > 0 || stats.displayRating != nil {
                     matchStatisticsCard(stats)
