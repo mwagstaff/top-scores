@@ -6291,6 +6291,7 @@ function buildLiveActivityApsPayload(event, contentState, options = {}) {
     aps["stale-date"] = Math.floor(Number(options.staleDate));
   }
   if (normalizedEvent === "start") {
+    aps["input-push-token"] = 1;
     aps["attributes-type"] = LIVE_ACTIVITY_ATTRIBUTES_TYPE;
     aps.attributes = LIVE_ACTIVITY_ATTRIBUTES;
     if (options.alert && typeof options.alert === "object") {

@@ -327,6 +327,7 @@ async function sendLiveActivityPush(options = {}) {
     if (!options.attributes || typeof options.attributes !== "object") {
       throw new Error("Live Activity start requires attributes");
     }
+    aps["input-push-token"] = 1;
     aps["attributes-type"] = attributesType;
     aps.attributes = options.attributes;
     if (options.alert && typeof options.alert === "object") {
