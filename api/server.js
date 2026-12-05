@@ -3280,27 +3280,6 @@ function isFplGameUpdatingMessage(value) {
   return normalized.includes(FPL_GAME_UPDATING_NEEDLE);
 }
 
-function extractFplGameUpdatingMessage(payload) {
-  if (typeof payload === "string") {
-    const normalized = normalizeFplMessage(payload);
-    return isFplGameUpdatingMessage(normalized) ? normalized : null;
-  }
-
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    return null;
-  }
-
-  const keys = ["error", "message", "detail"];
-  for (const key of keys) {
-    if (typeof payload[key] !== "string") continue;
-    const normalized = normalizeFplMessage(payload[key]);
-    if (isFplGameUpdatingMessage(normalized)) {
-      return normalized;
-    }
-  }
-  return null;
-}
-
 function extractFplGameUpdatingMessageFromError(error) {
   if (!error) return null;
   if (typeof error === "string") {
@@ -3322,7 +3301,22 @@ function extractFplGameUpdatingMessageFromError(error) {
   return null;
 }
 
-function fetchFantasyBootstrapStaticPayload(url, options = {}, redirectDepth = 0) {
+const fplMaintenance = require("./fpl_maintenance");
+const fplUpdates = fplMaintenance.createMaintenance(() => {
+  if (!isApiRuntime()) return;
+  // These feeds normally refresh hours apart. Rebuild the gameweek before
+  // fetching live scores, even when the recovery probe was a manager request.
+  const options = { trigger: "maintenance-ended" };
+  void Promise.all([updateFantasyBootstrapStatic(options), updateFantasyFixtures(options)])
+    .then(() => updateFantasyEventLive(options))
+    .catch(error => console.warn("[FPL] Recovery refresh failed", error.message));
+});
+
+function fetchFantasyBootstrapStaticPayload(url, options = {}) {
+  return fplUpdates.run(() => readFantasyBootstrap(url, options, 0));
+}
+
+function readFantasyBootstrap(url, options, redirectDepth) {
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : FPL_BOOTSTRAP_TIMEOUT_MS;
   const maxBytes = Number.isFinite(options.maxBytes) ? options.maxBytes : FPL_BOOTSTRAP_MAX_BYTES;
   const maxRedirects = Number.isFinite(options.maxRedirects) ? options.maxRedirects : 3;
@@ -3356,15 +3350,9 @@ function fetchFantasyBootstrapStaticPayload(url, options = {}, redirectDepth = 0
           }
           const redirectUrl = new URL(res.headers.location, target).toString();
           res.resume();
-          fetchFantasyBootstrapStaticPayload(redirectUrl, options, redirectDepth + 1)
+          readFantasyBootstrap(redirectUrl, options, redirectDepth + 1)
             .then(resolve)
             .catch(reject);
-          return;
-        }
-
-        if (statusCode !== 200) {
-          res.resume();
-          reject(new Error(`FPL bootstrap fetch failed with status ${statusCode}`));
           return;
         }
 
@@ -3391,17 +3379,9 @@ function fetchFantasyBootstrapStaticPayload(url, options = {}, redirectDepth = 0
         decodedStream.on("end", () => {
           try {
             const rawPayload = Buffer.concat(chunks, totalBytes).toString("utf8");
+            if (fplMaintenance.updating(rawPayload)) return reject(fplMaintenance.maintenanceError());
+            if (statusCode !== 200) return reject(new Error(`FPL bootstrap fetch failed with status ${statusCode}`));
             const payload = JSON.parse(rawPayload);
-            const gameUpdatingMessage = extractFplGameUpdatingMessage(payload);
-            if (gameUpdatingMessage) {
-              const updatingError = new Error(
-                `FPL upstream update in progress: ${gameUpdatingMessage}`
-              );
-              updatingError.code = "FPL_GAME_UPDATING";
-              updatingError.upstreamMessage = gameUpdatingMessage;
-              reject(updatingError);
-              return;
-            }
             if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
               reject(new Error("FPL bootstrap parse failed: expected JSON object payload"));
               return;
@@ -3426,7 +3406,11 @@ function fetchFantasyBootstrapStaticPayload(url, options = {}, redirectDepth = 0
   });
 }
 
-function fetchFantasyFixturesPayload(url, options = {}, redirectDepth = 0) {
+function fetchFantasyFixturesPayload(url, options = {}) {
+  return fplUpdates.run(() => readFantasyFixtures(url, options, 0));
+}
+
+function readFantasyFixtures(url, options, redirectDepth) {
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : FPL_FIXTURES_TIMEOUT_MS;
   const maxBytes = Number.isFinite(options.maxBytes) ? options.maxBytes : FPL_FIXTURES_MAX_BYTES;
   const maxRedirects = Number.isFinite(options.maxRedirects) ? options.maxRedirects : 3;
@@ -3460,15 +3444,9 @@ function fetchFantasyFixturesPayload(url, options = {}, redirectDepth = 0) {
           }
           const redirectUrl = new URL(res.headers.location, target).toString();
           res.resume();
-          fetchFantasyFixturesPayload(redirectUrl, options, redirectDepth + 1)
+          readFantasyFixtures(redirectUrl, options, redirectDepth + 1)
             .then(resolve)
             .catch(reject);
-          return;
-        }
-
-        if (statusCode !== 200) {
-          res.resume();
-          reject(new Error(`FPL fixtures fetch failed with status ${statusCode}`));
           return;
         }
 
@@ -3495,17 +3473,9 @@ function fetchFantasyFixturesPayload(url, options = {}, redirectDepth = 0) {
         decodedStream.on("end", () => {
           try {
             const rawPayload = Buffer.concat(chunks, totalBytes).toString("utf8");
+            if (fplMaintenance.updating(rawPayload)) return reject(fplMaintenance.maintenanceError());
+            if (statusCode !== 200) return reject(new Error(`FPL fixtures fetch failed with status ${statusCode}`));
             const payload = JSON.parse(rawPayload);
-            const gameUpdatingMessage = extractFplGameUpdatingMessage(payload);
-            if (gameUpdatingMessage) {
-              const updatingError = new Error(
-                `FPL upstream update in progress: ${gameUpdatingMessage}`
-              );
-              updatingError.code = "FPL_GAME_UPDATING";
-              updatingError.upstreamMessage = gameUpdatingMessage;
-              reject(updatingError);
-              return;
-            }
             if (!Array.isArray(payload)) {
               reject(new Error("FPL fixtures parse failed: expected JSON array payload"));
               return;
@@ -3530,7 +3500,11 @@ function fetchFantasyFixturesPayload(url, options = {}, redirectDepth = 0) {
   });
 }
 
-function fetchFantasyEventLivePayload(url, options = {}, redirectDepth = 0) {
+function fetchFantasyEventLivePayload(url, options = {}) {
+  return fplUpdates.run(() => readFantasyEventLive(url, options, 0));
+}
+
+function readFantasyEventLive(url, options, redirectDepth) {
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : FPL_EVENT_LIVE_TIMEOUT_MS;
   const maxBytes = Number.isFinite(options.maxBytes) ? options.maxBytes : FPL_EVENT_LIVE_MAX_BYTES;
   const maxRedirects = Number.isFinite(options.maxRedirects) ? options.maxRedirects : 3;
@@ -3564,15 +3538,9 @@ function fetchFantasyEventLivePayload(url, options = {}, redirectDepth = 0) {
           }
           const redirectUrl = new URL(res.headers.location, target).toString();
           res.resume();
-          fetchFantasyEventLivePayload(redirectUrl, options, redirectDepth + 1)
+          readFantasyEventLive(redirectUrl, options, redirectDepth + 1)
             .then(resolve)
             .catch(reject);
-          return;
-        }
-
-        if (statusCode !== 200) {
-          res.resume();
-          reject(new Error(`FPL event live fetch failed with status ${statusCode}`));
           return;
         }
 
@@ -3599,17 +3567,9 @@ function fetchFantasyEventLivePayload(url, options = {}, redirectDepth = 0) {
         decodedStream.on("end", () => {
           try {
             const rawPayload = Buffer.concat(chunks, totalBytes).toString("utf8");
+            if (fplMaintenance.updating(rawPayload)) return reject(fplMaintenance.maintenanceError());
+            if (statusCode !== 200) return reject(new Error(`FPL event live fetch failed with status ${statusCode}`));
             const payload = JSON.parse(rawPayload);
-            const gameUpdatingMessage = extractFplGameUpdatingMessage(payload);
-            if (gameUpdatingMessage) {
-              const updatingError = new Error(
-                `FPL upstream update in progress: ${gameUpdatingMessage}`
-              );
-              updatingError.code = "FPL_GAME_UPDATING";
-              updatingError.upstreamMessage = gameUpdatingMessage;
-              reject(updatingError);
-              return;
-            }
             if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
               reject(new Error("FPL event live parse failed: expected JSON object payload"));
               return;
@@ -4397,7 +4357,11 @@ function touchFantasyAssistantEntry(entryID) {
   return state;
 }
 
-async function fetchFantasyRemoteJSON(targetUrl, operation) {
+function fetchFantasyRemoteJSON(targetUrl, operation) {
+  return fplUpdates.run(() => readFantasyRemoteJSON(targetUrl, operation));
+}
+
+async function readFantasyRemoteJSON(targetUrl, operation) {
   const controller = new AbortController();
   const timeout = setTimeout(() => {
     controller.abort(new Error(`${operation} timed out after ${FANTASY_ASSISTANT_MANAGER_FETCH_TIMEOUT_MS}ms`));
@@ -4420,19 +4384,12 @@ async function fetchFantasyRemoteJSON(targetUrl, operation) {
     }
 
     const text = buffer.toString("utf8");
+    if (fplMaintenance.updating(text)) throw fplMaintenance.maintenanceError();
     let payload = null;
     try {
       payload = JSON.parse(text);
     } catch (error) {
       throw new Error(`${operation} returned invalid JSON: ${error.message || error}`);
-    }
-
-    const gameUpdatingMessage = extractFplGameUpdatingMessage(payload);
-    if (gameUpdatingMessage) {
-      const updatingError = new Error(`${operation} upstream update in progress: ${gameUpdatingMessage}`);
-      updatingError.code = "FPL_GAME_UPDATING";
-      updatingError.upstreamMessage = gameUpdatingMessage;
-      throw updatingError;
     }
 
     if (!response.ok) {
@@ -26786,6 +26743,28 @@ app.get(`${API_PREFIX}/channels`, async (_req, res) => {
   res.json(buildChannelList(dataset.items));
 });
 
+const fantasyScout = require("./scout/service").createScout({
+  updating: fplUpdates.active,
+  source: () => ({ bootstrap: cachedFantasyBootstrap, fixtures: cachedFantasyFixtures,
+    bootstrapAt: fantasyBootstrapLastUpdated, fixturesAt: fantasyFixturesLastUpdated }),
+  // Scout needs faster refreshes near the deadline. Keep them independent of
+  // the live scoring cache and the existing reminder evaluation schedule.
+  fetchBootstrap: async () => (await fetchFantasyBootstrapStaticPayload(FPL_BOOTSTRAP_SOURCE_URL)).payload,
+  fetchFixtures: async () => (await fetchFantasyFixturesPayload(FPL_FIXTURES_SOURCE_URL)).payload,
+  remote: fetchFantasyRemoteJSON,
+  matchTeam: watchabilityTeamNamesMatch,
+  nameScore: livePlayerNameScore,
+  legacy: (gw, bootstrap, fixtures) => {
+    const { teams, elements, element_types } = bootstrap;
+    const context = teamStrengthContext(teams);
+    const names = new Map(element_types.map(t => [t.id, t.singular_name]));
+    const upcoming = buildUpcomingFixturesByTeam(fixtures, context, gw);
+    return Object.fromEntries(elements.map(e => [e.id,
+      buildAssistantManagerPlayerProfile(e, context, names, upcoming, gw).assistant_expected_points_next_gameweek]));
+  },
+});
+fantasyScout.register(app, API_PREFIX);
+
 app.get(`${API_PREFIX}/fantasy/team-short-name-mappings`, (_req, res) => {
   setCacheOnlyHeaders(res);
   const mappings = loadFantasyTeamShortNameMappings();
@@ -26850,8 +26829,8 @@ app.get(`${API_PREFIX}/fantasy/gameweek/current`, (_req, res) => {
   setFantasyBootstrapHeaders(res);
 
   if (!cachedFantasyBootstrap) {
-    if (fantasyBootstrapGameUpdating) {
-      res.set("Retry-After", "120");
+    if (fplUpdates.active()) {
+      fplMaintenance.markResponse(res);
       res.status(503).json({
         error: FPL_GAME_UPDATING_USER_MESSAGE,
         code: "fantasy_game_updating",
@@ -26878,8 +26857,8 @@ app.get(`${API_PREFIX}/fantasy/gameweek/next`, (_req, res) => {
   setFantasyBootstrapHeaders(res);
 
   if (!cachedFantasyBootstrap) {
-    if (fantasyBootstrapGameUpdating) {
-      res.set("Retry-After", "120");
+    if (fplUpdates.active()) {
+      fplMaintenance.markResponse(res);
       res.status(503).json({
         error: FPL_GAME_UPDATING_USER_MESSAGE,
         code: "fantasy_game_updating",
@@ -27072,20 +27051,20 @@ function setFantasyBootstrapHeaders(res) {
   if (fantasyBootstrapLastUpdated) {
     res.set("X-Last-Updated", fantasyBootstrapLastUpdated);
   }
-  res.set("X-Fantasy-Upstream-Status", fantasyBootstrapGameUpdating ? "game-updating" : "ok");
+  res.set("X-Fantasy-Upstream-Status", fplUpdates.active() ? "game-updating" : "ok");
   const ageSeconds = fantasyBootstrapAgeSeconds();
   if (Number.isFinite(ageSeconds)) {
     res.set("X-Fantasy-Cache-Age-Seconds", String(Math.floor(ageSeconds)));
   }
-  res.set("X-Fantasy-Cache-Stale", isFantasyBootstrapStale() ? "true" : "false");
+  res.set("X-Fantasy-Cache-Stale", fplUpdates.active() || isFantasyBootstrapStale() ? "true" : "false");
   res.set("X-Operational-Source", "memory_cache");
 }
 
 app.get(`${API_PREFIX}/fantasy/bootstrap/lookup`, (_req, res) => {
   setFantasyBootstrapHeaders(res);
   if (!cachedFantasyBootstrap) {
-    if (fantasyBootstrapGameUpdating) {
-      res.set("Retry-After", "120");
+    if (fplUpdates.active()) {
+      fplMaintenance.markResponse(res);
       res.status(503).json({
         error: FPL_GAME_UPDATING_USER_MESSAGE,
         code: "fantasy_game_updating",
@@ -27103,8 +27082,8 @@ app.get(`${API_PREFIX}/fantasy/bootstrap/lookup`, (_req, res) => {
 app.get(`${API_PREFIX}/fantasy/bootstrap/elements`, (_req, res) => {
   setFantasyBootstrapHeaders(res);
   if (!cachedFantasyBootstrap) {
-    if (fantasyBootstrapGameUpdating) {
-      res.set("Retry-After", "120");
+    if (fplUpdates.active()) {
+      fplMaintenance.markResponse(res);
       res.status(503).json({
         error: FPL_GAME_UPDATING_USER_MESSAGE,
         code: "fantasy_game_updating",
@@ -27122,8 +27101,8 @@ app.get(`${API_PREFIX}/fantasy/bootstrap/elements`, (_req, res) => {
 app.get(`${API_PREFIX}/fantasy/bootstrap/teams`, (_req, res) => {
   setFantasyBootstrapHeaders(res);
   if (!cachedFantasyBootstrap) {
-    if (fantasyBootstrapGameUpdating) {
-      res.set("Retry-After", "120");
+    if (fplUpdates.active()) {
+      fplMaintenance.markResponse(res);
       res.status(503).json({
         error: FPL_GAME_UPDATING_USER_MESSAGE,
         code: "fantasy_game_updating",
@@ -27141,8 +27120,8 @@ app.get(`${API_PREFIX}/fantasy/bootstrap/teams`, (_req, res) => {
 app.get(`${API_PREFIX}/fantasy/bootstrap/element-types`, (_req, res) => {
   setFantasyBootstrapHeaders(res);
   if (!cachedFantasyBootstrap) {
-    if (fantasyBootstrapGameUpdating) {
-      res.set("Retry-After", "120");
+    if (fplUpdates.active()) {
+      fplMaintenance.markResponse(res);
       res.status(503).json({
         error: FPL_GAME_UPDATING_USER_MESSAGE,
         code: "fantasy_game_updating",
@@ -27165,8 +27144,8 @@ app.get(`${API_PREFIX}/fantasy/transfers/recommendations/:elementId`, (req, res)
     setFantasyBootstrapHeaders(res);
 
     if (!cachedFantasyBootstrap) {
-      if (fantasyBootstrapGameUpdating) {
-        res.set("Retry-After", "120");
+      if (fplUpdates.active()) {
+        fplMaintenance.markResponse(res);
         res.status(503).json({
           error: FPL_GAME_UPDATING_USER_MESSAGE,
           code: "fantasy_game_updating",
@@ -34052,6 +34031,7 @@ async function shutdownRuntime(options = {}) {
       cancelRuntimeTimeout(teamRankingsDailyWarmTimer);
       teamRankingsDailyWarmTimer = null;
     }
+    fantasyScout.stop();
     appAnalytics.stop();
     stopEventLoopStallLogger();
     stopCacheStateWatcher();
@@ -34111,6 +34091,7 @@ function startApiRuntime() {
   startEventLoopStallLogger();
   operationalBootstrapPromise = bootstrapOperationalState({ mode: "api" });
   startApiIntervals();
+  fantasyScout.start();
   scheduleInitialTeamRankingsWarm();
   scheduleTeamRankingsDailyWarm();
   scheduleLeagueTablesDailyRefresh();

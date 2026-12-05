@@ -6191,6 +6191,59 @@ test("caps backfilled goals to observed score delta", () => {
   assert.equal(goals[0].body, "Alpha FC 2 - 1 Beta FC (A. Two)");
 });
 
+test("a reverted score without a scorer cannot trigger the next Chelsea goal early", () => {
+  const state = newMonitorState();
+  let match = {
+    home_team: "Chelsea",
+    away_team: "Liverpool",
+    home_score: 1,
+    away_score: 0,
+    score_status: "67",
+    home_goal_scorers: [{ player: "M. Caicedo", goal_times: ["17'"] }],
+  };
+  function poll(changes) {
+    const next = { ...match, ...changes };
+    const events = __testHooks.buildMatchEvents(match, next, state);
+    match = next;
+    return events.filter((event) => event.type === "goal").map((event) => event.body);
+  }
+
+  assert.deepEqual(poll({ home_score: 2 }), []);
+  assert.deepEqual(poll({ home_score: 1 }), []);
+  assert.deepEqual(poll({
+    score_status: "82",
+    home_score: 2,
+    home_goal_scorers: [...match.home_goal_scorers, { player: "E. Emegha", goal_times: ["82'"] }],
+  }), ["Chelsea 2 - 0 Liverpool (E. Emegha)"]);
+  assert.deepEqual(poll({
+    score_status: "87",
+    home_goal_scorers: [...match.home_goal_scorers, { player: "Estêvão", goal_times: ["87'"] }],
+  }), []);
+  assert.deepEqual(poll({ home_score: 3, score_status: "88" }), ["Chelsea 3 - 0 Liverpool (Estêvão)"]);
+  assert.deepEqual(poll({}), []);
+  assert.equal(state.unresolvedGoalCount, 0);
+});
+
+test("withdrawing an away goal preserves a pending home scorer", () => {
+  const state = newMonitorState();
+  const start = { home_team: "Home", away_team: "Away", score_status: "50", home_score: 0, away_score: 0 };
+  const both = { ...start, home_score: 1, away_score: 1 };
+  const corrected = { ...both, away_score: 0 };
+  __testHooks.buildMatchEvents(start, both, state);
+  __testHooks.buildMatchEvents(both, corrected, state);
+  assert.equal(state.unresolvedGoalCount, 1);
+  assert.equal(state.unresolvedAwayGoalCount, 0);
+
+  const events = __testHooks.buildMatchEvents(corrected, {
+    ...corrected,
+    home_goal_scorers: [{ player: "Smith", goal_times: ["50'"] }],
+  }, state);
+  assert.deepEqual(events.filter((event) => event.type === "goal").map((event) => event.body), [
+    "Home 1 - 0 Away (Smith)",
+  ]);
+  assert.equal(state.unresolvedGoalCount, 0);
+});
+
 test("emits goal when timeline appears before score delta", () => {
   const monitorState = newMonitorState();
   const snap0 = {

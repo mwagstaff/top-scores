@@ -85,3 +85,31 @@ private nonisolated class CurrentScoreURLProtocol: URLProtocol, @unchecked Senda
 }
 
 private nonisolated final class FailedCurrentScoreURLProtocol: CurrentScoreURLProtocol, @unchecked Sendable {}
+
+@MainActor
+struct FantasyPitchRolloverTests {
+    @Test func londonMorningRequiresEveryFixtureToFinish() throws {
+        for (kickoff, boundary) in [
+            ("2026-12-03T20:00:00Z", "2026-12-04T06:00:00Z"),
+            ("2026-03-28T20:00:00Z", "2026-03-29T05:00:00Z"),
+            ("2026-10-24T19:00:00Z", "2026-10-25T06:00:00Z")
+        ] {
+            func fixture(_ finished: Bool) -> FantasyFixture {
+                FantasyFixture(id: 1, event: 13, teamH: 1, teamA: 2, kickoffTime: kickoff,
+                               started: true, finished: false, finishedProvisional: finished)
+            }
+            let rollover = try #require(FantasyTeamGameweekResolver.pitchRollover(after: [fixture(true)]))
+            #expect(rollover == ISO8601DateFormatter().date(from: boundary))
+            #expect(FantasyTeamGameweekResolver.pitchRollover(after: [fixture(true), fixture(false)]) == nil)
+        }
+    }
+
+    @Test func pitchFitsShortAndTallViewportsWithoutShrinkingLabels() {
+        for available in [312.0, 350, 420, 459, 460, 500, 600] {
+            let layout = FantasyPitchSizing(available: available, labelHeight: 20)
+            #expect(layout.height <= available)
+            #expect(layout.portraitHeight >= 32)
+        }
+        #expect(FantasyPitchSizing(available: 350, labelHeight: 42).height > 350)
+    }
+}

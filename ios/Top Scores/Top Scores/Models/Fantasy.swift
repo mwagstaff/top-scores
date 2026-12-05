@@ -354,7 +354,7 @@ nonisolated struct FantasyPicksResponse: Codable, Hashable {
 struct FantasyCurrentTeamResponse: Codable, Hashable {
     let picks: [FantasyPick]
 
-    func asPicksResponse(eventID: Int) -> FantasyPicksResponse {
+    func asPicksResponse(eventID: Int, activeChip: String? = nil) -> FantasyPicksResponse {
         FantasyPicksResponse(
             picks: picks,
             entryHistory: FantasyEntryHistory(
@@ -364,7 +364,8 @@ struct FantasyCurrentTeamResponse: Codable, Hashable {
                 overallRank: nil,
                 eventTransfersCost: nil,
                 pointsOnBench: nil
-            )
+            ),
+            activeChipCodes: activeChip.map { [$0] } ?? []
         )
     }
 }
@@ -519,6 +520,22 @@ nonisolated struct FantasyEntryHistory: Codable, Hashable {
 }
 
 enum FantasyTeamGameweekResolver {
+    // FPL gives completion flags and kick-off, but no final-whistle timestamp.
+    static func pitchRollover(after fixtures: [FantasyFixture]) -> Date? {
+        guard !fixtures.isEmpty, fixtures.allSatisfy({ $0.finished == true || $0.finishedProvisional == true }) else { return nil }
+        let starts = fixtures.compactMap { parseISO8601Date($0.kickoffTime) }
+        guard starts.count == fixtures.count, let last = starts.max() else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/London")!
+        let finishDay = calendar.startOfDay(for: last.addingTimeInterval(7200))
+        guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: finishDay) else { return nil }
+        return calendar.date(bySettingHour: 6, minute: 0, second: 0, of: tomorrow)
+    }
+
+    static func publishedWeek(_ events: [FantasyGameweek], at now: Date = Date()) -> FantasyGameweek? {
+        events.filter { (parseISO8601Date($0.deadlineTime) ?? .distantFuture) <= now }.max { $0.id < $1.id }
+    }
+
     static func isLiveScoringGameweek(
         _ gameweek: FantasyGameweek,
         at now: Date = Date()
@@ -4003,6 +4020,7 @@ enum FantasySquadBuilder {
             }
         }
 
+        var weekOpponents: [Int: [String]] = [:]
         var currentGameweekOpponentSelectionsByTeamID: [Int: TeamOpponentSelection] = [:]
         for fixture in fixtures {
             let hasStarted = fixtureHasStarted(fixture)
@@ -4014,6 +4032,8 @@ enum FantasySquadBuilder {
             }()
             let kickoffTime = fixture.kickoffTime?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
+            weekOpponents[fixture.teamH, default: []].append("\(teamDisplayCode(teamID: fixture.teamA)) (H)")
+            weekOpponents[fixture.teamA, default: []].append("\(teamDisplayCode(teamID: fixture.teamH)) (A)")
             storeOpponentSelection(
                 for: fixture.teamH,
                 label: "\(teamDisplayCode(teamID: fixture.teamA)) (H)",
@@ -4220,7 +4240,9 @@ enum FantasySquadBuilder {
                 hasFutureAvailabilityIssue: futureAvailabilityIssueGameweek != nil,
                 futureAvailabilityIssueGameweek: futureAvailabilityIssueGameweek,
                 minutesPlayed: minutesPlayed,
-                upcomingOpponentDisplay: selectedFixture?.label,
+                upcomingOpponentDisplay: gameweek.isNext == true
+                    ? element.flatMap { weekOpponents[$0.team]?.joined(separator: " · ") }
+                    : selectedFixture?.label,
                 fixtureDifficulty: selectedFixture?.difficulty,
                 nextFiveFixtureDifficulties: nextFiveFixtureDifficultiesByTeamID[element?.team ?? -1] ?? [],
                 expectedPointsThisGameweek: officialExpectedPointsForGameweek,

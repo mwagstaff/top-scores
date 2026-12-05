@@ -8,8 +8,26 @@ source for the team ID. The website offers replace or merge (rivals/leagues)
 before scanning.
 
 A phone confirmation is intentional: opening an unsolicited link must not
-silently grant another browser ongoing access. This connects viewing preferences,
-not an authenticated FPL account or permission to make transfers.
+silently grant another browser ongoing access. Pairing connects viewing preferences.
+The optional pitch and [Scout](FPL_SCOUT.md) permission is separate and specific to one
+browser, phone and manager. Neither permission allows transfers or FPL sign-in.
+
+## Upcoming pitch
+
+The signed-in app publishes saved picks during a full FPL refresh. The same
+per-browser permission covers Scout and the pitch. Pull down in FPL after
+changing the team or granting access. The browser reads the ordered team from
+`GET /api/fpl-sync/pitch?manager=…` with its existing session cookie. This
+response is never shared or embedded in public HTML. Snapshots expire after
+six hours and grants after 30 days. The pitch also checks the gameweek and deadline.
+
+Both clients keep the scoring team through the evening of the last fixture.
+The default changes at 06:00 Europe/London the next day, or when new picks
+are published after an earlier deadline. FPL supplies completion flags and
+kick-off times, so the calendar day uses kick-off plus two hours and every
+fixture assigned to the week must be finished or provisionally finished.
+Rivals and shared links use published picks. Without a fresh authorised snapshot,
+the website keeps the published team visible and offers sync instructions.
 
 ## Website-first pairing
 
@@ -53,8 +71,11 @@ verified on a signed device after the app update; simulator URL tests are separa
   and league display-name hints. Automatically discovered manager leagues still
   come from public FPL data. The app's separate order for automatically discovered
   leagues is not part of the tracked-league list.
-- No FPL session, password, APNs token, existing device token, lineup or score is
-  stored in the sync database.
+- No FPL session, password, APNs token or raw existing device token is stored.
+  With explicit pitch and Scout consent, a separate grant can hold the upcoming squad,
+  captaincy, selling prices, bank, transfer details and chips. Grants last 30
+  days. Snapshots expire after six hours. Changing manager clears grants and
+  disconnecting a participating device removes its grants.
 - Each device has an independent 256-bit credential. Web uses an HttpOnly,
   Secure, SameSite=Strict host-only cookie; iOS uses a device-only Keychain item.
   Device credentials and pairing secrets are stored as SHA-256 hashes. The six-digit matching code is a display-only check, never a credential.

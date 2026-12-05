@@ -223,8 +223,9 @@ struct MatchRow: View {
                 }
             }
 
-            if shouldShowFooterRow {
-                footerRow
+            let contributions = fantasyPlayerContributions
+            if shouldShowFooterRow(contributions: contributions) {
+                footerRow(contributions: contributions)
             }
         }
         .padding(cardPadding)
@@ -526,14 +527,15 @@ struct MatchRow: View {
         )
     }
 
-    private var fantasyPlayerContributions: [FantasyMatchContributionDisplay] {
+    // nil hides points. An empty list means points are enabled but no players match.
+    private var fantasyPlayerContributions: [FantasyMatchContributionDisplay]? {
         guard showFantasyPlayerContributions,
               !match.isPostponed, !match.isAbandoned,
               rowPreferences.hasFantasyManagerEntry,
               fantasyContext.isEligibleFixture(match),
               let lookup = fantasyContext.lookup
         else {
-            return []
+            return nil
         }
 
         let shouldShowExpectedPoints = match.isUpcomingScorelessFixture &&
@@ -542,7 +544,7 @@ struct MatchRow: View {
         let shouldShowRealTimePoints = match.isInProgress && rowPreferences.showFantasyRealTimePoints
 
         guard shouldShowExpectedPoints || shouldShowRealTimePoints else {
-            return []
+            return nil
         }
 
         return lookup.involvedPlayers(
@@ -551,13 +553,13 @@ struct MatchRow: View {
         )
     }
 
-    private var shouldShowFooterRow: Bool {
+    private func shouldShowFooterRow(contributions: [FantasyMatchContributionDisplay]?) -> Bool {
         if match.isPostponed || match.isAbandoned {
             return false
         }
         return (showBroadcastDetails && !isMatchFinished) ||
         shouldShowFantasyParticipationBadge ||
-        !fantasyPlayerContributions.isEmpty
+        contributions != nil
     }
 
     private var resolvedCenterFooterText: String? {
@@ -572,9 +574,19 @@ struct MatchRow: View {
     }
 
     @ViewBuilder
-    private var footerRow: some View {
+    private func footerRow(contributions: [FantasyMatchContributionDisplay]?) -> some View {
         HStack(alignment: .center, spacing: 8) {
-            footerLeadingContent
+            footerLeadingContent(contributions: contributions ?? [])
+
+            if contributions?.isEmpty == true {
+                Text("-")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 3)
+                    .background(Color.gray.opacity(0.32), in: Capsule())
+                    .accessibilityLabel("No FPL players involved")
+            }
 
             if showBroadcastDetails && !isMatchFinished {
                 TvLogoRow(channels: filteredBroadcastChannels)
@@ -589,9 +601,9 @@ struct MatchRow: View {
     }
 
     @ViewBuilder
-    private var footerLeadingContent: some View {
-        if !fantasyPlayerContributions.isEmpty {
-            FantasyMatchContributionStrip(contributions: fantasyPlayerContributions)
+    private func footerLeadingContent(contributions: [FantasyMatchContributionDisplay]) -> some View {
+        if !contributions.isEmpty {
+            FantasyMatchContributionStrip(contributions: contributions)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)
         } else if showBroadcastDetails && !isMatchFinished {

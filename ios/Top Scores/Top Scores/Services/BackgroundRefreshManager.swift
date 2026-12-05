@@ -32,6 +32,7 @@ enum BackgroundRefreshManager {
         let operation = Task {
             let snapshot = PreferencesStore.loadSnapshot()
             scheduleNextRefresh(intervalMinutes: snapshot.refreshIntervalMinutes)
+            async let scoutRefresh: Void = ScoutStore.backgroundRefresh(snapshot.apiBaseURL)
             async let fantasyRefresh: Void = refreshFantasySnapshotIfNeeded()
             async let missingLogoAuditCleanup: Void = MissingTeamLogoAuditCleanupService.shared.pruneIfNeeded(
                 apiBaseURL: snapshot.apiBaseURL
@@ -39,6 +40,7 @@ enum BackgroundRefreshManager {
 
             guard let baseURL = URL(string: snapshot.apiBaseURL) else {
                 await fantasyRefresh
+                await scoutRefresh
                 await missingLogoAuditCleanup
                 task.setTaskCompleted(success: false)
                 return
@@ -92,6 +94,7 @@ enum BackgroundRefreshManager {
                     snapshot: snapshot
                 )
                 await fantasyRefresh
+                await scoutRefresh
                 await missingLogoAuditCleanup
                 await PreferencesSyncService.shared.flushPreferences()
                 await AppIconBadgeManager.update(preferences: snapshot, matches: sorted)
@@ -99,6 +102,7 @@ enum BackgroundRefreshManager {
                 task.setTaskCompleted(success: true)
             } catch {
                 await fantasyRefresh
+                await scoutRefresh
                 await missingLogoAuditCleanup
                 await PreferencesSyncService.shared.flushPreferences()
                 task.setTaskCompleted(success: false)

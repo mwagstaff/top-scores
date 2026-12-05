@@ -1,5 +1,6 @@
-import { Navigate, useLocation, Route, Routes } from "react-router-dom";
-import { lazy, Suspense, type ComponentType } from "react";
+import { Navigate, useMatch, useLocation, Route, Routes } from "react-router-dom";
+import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
+import { useFantasyPreferences } from "./fantasySync";
 import { KeyboardNavigation } from "./keyboard";
 import { AppShell } from "./components/AppShell";
 import { MatchesScreen } from "./components/MatchesScreen";
@@ -8,6 +9,7 @@ const TablesScreen = lazy(() =>
     default: module.TablesScreen,
   })),
 );
+const ScoutScreen = lazy(() => import("./components/ScoutScreen"));
 const FantasyScreen = lazy(() => import("./components/FantasyScreen"));
 const MatchPage = lazy(() => import("./components/MatchPage"));
 const CompetitionPage = lazy(() => import("./components/CompetitionPage"));
@@ -15,13 +17,15 @@ const CompetitionPage = lazy(() => import("./components/CompetitionPage"));
 const TeamPage = lazy(() => import("./components/TeamPage"));
 
 interface Pages {
-  FantasyScreen: ComponentType;
+  ScoutScreen: ComponentType<{ sync: ReturnType<typeof useFantasyPreferences>; active: boolean }>;
+  FantasyScreen: ComponentType<{ sync: ReturnType<typeof useFantasyPreferences> }>;
   TeamPage: ComponentType;
   MatchPage: ComponentType;
   CompetitionPage: ComponentType;
   TablesScreen: ComponentType;
 }
 const defaultPages = {
+  ScoutScreen,
   FantasyScreen,
   TeamPage,
   MatchPage,
@@ -33,8 +37,23 @@ function FixturesRedirect() {
   return <Navigate replace to={`/${location.search}${location.hash}`} />;
 }
 
+// Keep one sync session and the current plan alive across FPL navigation.
+function FantasyWorkspace({ FantasyScreen, ScoutScreen }: Pick<Pages, "FantasyScreen" | "ScoutScreen">) {
+  const sync = useFantasyPreferences();
+  const active = !!useMatch("/fpl/scout");
+  const [warm, setWarm] = useState(false);
+  useEffect(() => setWarm(true), []);
+  return <>
+    {!active && <FantasyScreen sync={sync} />}
+    <Suspense fallback={active ? <p role="status">Loading Scout…</p> : null}>
+      {(active || warm) && <ScoutScreen sync={sync} active={active} />}
+    </Suspense>
+  </>;
+}
+
 export default function App({ pages = defaultPages }: { pages?: Pages }) {
-  const { MatchPage, CompetitionPage, TablesScreen, TeamPage, FantasyScreen } = pages;
+  const { MatchPage, CompetitionPage, TablesScreen, TeamPage } = pages;
+  const fantasy = <FantasyWorkspace FantasyScreen={pages.FantasyScreen} ScoutScreen={pages.ScoutScreen} />;
   return (
     <KeyboardNavigation><AppShell>
       <Suspense
@@ -52,8 +71,9 @@ export default function App({ pages = defaultPages }: { pages?: Pages }) {
           <Route path="/teams/:name" element={<TeamPage />} />
           <Route path="/matches/:id" element={<MatchPage />} />
           <Route path="/competitions/:name" element={<CompetitionPage />} />
-          <Route path="/fpl" element={<FantasyScreen />} />
-          <Route path="/fpl/settings" element={<FantasyScreen />} />
+          <Route path="/fpl" element={fantasy} />
+          <Route path="/fpl/scout" element={fantasy} />
+          <Route path="/fpl/settings" element={fantasy} />
           <Route path="/tables" element={<TablesScreen />} />
           <Route
             path="*"

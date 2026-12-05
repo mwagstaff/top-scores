@@ -1,6 +1,6 @@
-import { pointsColour } from "../fantasyData";
+import { checkFplNow, FantasyServiceError, pointsColour } from "../fantasyData";
 import { PlayerLiveMatch } from "./PlayerLiveMatch";
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { managerInitials, seasonTotal, sortSquads, visibleLeagues, fetchFantasy, money, parseFplID, playerImageCandidates, teamName, type LeagueData, type Player, type PlayerData, type Preferences, type Profile, type Squad, type SquadPlayer } from '../fantasyData';
 import '../fantasy.css';
@@ -12,26 +12,29 @@ import { normalizeMatchDetails } from '../api';
 import { buildPlayerNameLookup, matchPlayerNameLookup } from '../matchPlayerNames';
 import type { Match, MatchDetails } from '../types';
 import { useInitialSeed } from '../bootstrap';
-import { useFantasyPreferences } from '../fantasySync';
+import type { useFantasyPreferences } from '../fantasySync';
 import { PageMeta } from './PageMeta';
 import FantasyConnection from './FantasyConnection';
 
 function useResource<T>(path: string | null, interval = 0, initial?: { path: string; data: T }, fetchData: (path: string, signal: AbortSignal) => Promise<T> = fetchFantasy) {
-  const [state, setState] = useState<{ path: string | null; data?: T; error?: string; loading: boolean }>({ path: initial?.path || null, data: initial?.data, loading: false });
+  const [state, setState] = useState<{ path: string | null; data?: T; error?: string; service?: FantasyServiceError['status']; loading: boolean }>({ path: initial?.path || null, data: initial?.data, loading: false });
   const [revision, setRevision] = useState(0);
   useEffect(() => {
-    if (!path) return;
+    if (!path) {
+      setState(old => old.path ? { path: null, loading: false } : old);
+      return;
+    }
     let running = false, stopped = false;
     const controller = new AbortController();
     const load = async () => {
       if (running || stopped || document.visibilityState === 'hidden') return;
       running = true;
-      setState(old => ({ path, data: old.path === path ? old.data : undefined, loading: true }));
+      setState(old => old.path === path && old.service ? { ...old, loading: true } : { path, data: old.path === path ? old.data : undefined, loading: true });
       try {
         const data = await fetchData(path, controller.signal);
         if (!stopped) setState({ path, data, loading: false });
       } catch (error) {
-        if (!stopped) setState(old => ({ ...old, path, loading: false, error: error instanceof Error ? error.message : 'Unable to load FPL data.' }));
+        if (!stopped) setState(old => ({ ...old, path, loading: false, service: error instanceof FantasyServiceError ? error.status : undefined, error: error instanceof Error ? error.message : 'Unable to load FPL data.' }));
       } finally { running = false; }
     };
     void load();
@@ -39,13 +42,16 @@ function useResource<T>(path: string | null, interval = 0, initial?: { path: str
     document.addEventListener('visibilitychange', load);
     return () => { stopped = true; controller.abort(); clearInterval(timer); document.removeEventListener('visibilitychange', load); };
   }, [path, interval, revision, fetchData]);
-  return { data: state.path === path ? state.data : undefined, error: state.path === path ? state.error : undefined, loading: state.path !== path || state.loading, retry: () => setRevision(value => value + 1) };
+  return { service: state.path === path ? state.service : undefined, data: state.path === path ? state.data : undefined, error: state.path === path ? state.error : undefined, loading: state.path !== path || state.loading, retry: () => setRevision(value => value + 1) };
 }
 
-export default function FantasyScreen() {
+interface UpcomingPitch {
+  manager: number; gw: number; updated: number; deadline: string; players: SquadPlayer[]; chip: string; value: number;
+}
+
+export default function FantasyScreen({ sync }: { sync: ReturnType<typeof useFantasyPreferences> }) {
   const [params, setParams] = useSearchParams();
   const seed = useInitialSeed();
-  const sync = useFantasyPreferences();
   const { preferences, ready, persist } = sync;
   const [message, setMessage] = useState('');
   const route = useLocation();
@@ -58,24 +64,34 @@ export default function FantasyScreen() {
   const event = parseFplID(params.get('event') || '');
   const player = parseFplID(params.get('player') || '');
   const league = parseFplID(params.get('league') || '');
-  const squad = useResource<Squad>(!setup && (ready || seed?.fantasy) && entry ? `/api/fpl/entry/${entry}${event ? `?event=${event}` : ''}` : null, 30_000, seed?.fantasy && seed.fantasyPath ? { path: seed.fantasyPath, data: seed.fantasy } : undefined);
-  const data = squad.data;
-  const pitch = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const element = pitch.current;
-    if (!element) return;
-    const fit = () => {
-      const height = Math.max(360, window.innerHeight - (element.getBoundingClientRect().top + window.scrollY) - 12);
-      element.style.setProperty('--pitch-available-height', `${height}px`);
-    };
-    fit();
-    const observer = new ResizeObserver(fit);
-    observer.observe(element.closest('.fpl-page')!);
-    const header = document.querySelector('.site-header');
-    if (header) observer.observe(header);
-    window.addEventListener('resize', fit);
-    return () => { observer.disconnect(); window.removeEventListener('resize', fit); };
-  }, [!!data, section, view, setup]);
+  const squad = useResource<Squad>(!setup && (ready || seed?.fantasy) && entry ? `/api/fpl/entry/${entry}` : null, 30_000, seed?.fantasy && seed.fantasyPath ? { path: seed.fantasyPath, data: seed.fantasy } : undefined);
+  const seededHistory = event && seed?.fantasyPath === `/api/fpl/entry/${entry}?event=${event}` ? seed.fantasy : undefined;
+  const latest = squad.data ?? seededHistory;
+  const own = !!entry && entry === preferences.manager;
+  const privatePitch = useResource<UpcomingPitch | null>(own && sync.connected && !setup && section === 'team'
+    ? `/api/fpl-sync/pitch?manager=${entry}` : null, 30_000);
+  const snapshot = privatePitch.error ? null : privatePitch.data;
+  const upcoming = snapshot && latest && snapshot.manager === entry && snapshot.gw === latest.event.id + 1
+    && snapshot.updated + 6 * 3600_000 > Date.now() && Date.parse(snapshot.deadline) > Date.now() ? snapshot : null;
+  const [choice, setChoice] = useState<{ manager: number; latest: number; week: number }>();
+  const selected = choice?.manager === entry && choice?.latest === latest?.event.id ? choice?.week : undefined;
+  const nextPair = !!upcoming && (latest?.fixturesComplete || latest?.finalized || selected === upcoming.gw);
+  const primary = nextPair ? upcoming!.gw : latest?.event.id;
+  const secondary = nextPair ? latest?.event.id : latest?.events.at(-2)?.id;
+  const week = event ?? (selected && (selected === upcoming?.gw || latest?.events.some(e => e.id === selected)) ? selected : undefined) ?? (latest?.preferUpcoming && upcoming ? upcoming.gw : latest?.event.id);
+  const preview = week === upcoming?.gw ? upcoming : null;
+  const pastID = latest && week && week < latest.event.id ? week : !nextPair ? secondary : undefined;
+  const past = useResource<Squad>(entry && pastID ? `/api/fpl/entry/${entry}?event=${pastID}` : null, 60_000, seed?.fantasy && seed.fantasyPath ? { path: seed.fantasyPath, data: seed.fantasy } : undefined);
+  const refreshSquad = () => { checkFplNow(); squad.retry(); privatePitch.retry(); past.retry(); };
+  const data = latest;
+  const shown = latest && week && week < latest.event.id ? past.data : latest;
+  const showFixtures = !!preview || shown?.started === false;
+  const choose = (id: number) => {
+    if (!entry || !latest) return;
+    setChoice({ manager: entry, latest: latest.event.id, week: id });
+    if (id < latest.event.id && id !== secondary) change({ event: id });
+    else if (event) change({ event: null });
+  };
   const [addingRival, setAddingRival] = useState(false);
   const addRivalForm = useRef<HTMLDivElement>(null);
   useEffect(() => { if (addingRival) { addRivalForm.current?.scrollIntoView({ block: 'nearest' }); addRivalForm.current?.querySelector('input')?.focus(); } }, [addingRival]);
@@ -87,14 +103,12 @@ export default function FantasyScreen() {
   const completeRanks = pool.length === rivalIDs.length && pool.every(team => team.previousTotal != null);
   const ownSquad = pool.find(s => s.profile.id === (preferences.manager || entry));
   const ownProfile = ownSquad?.profile;
-  const historical = data && data.event.id !== data.events.at(-1)?.id;
-  const currentOwn = useResource<Squad>(historical && section === 'team' && (preferences.manager || entry)
-    ? `/api/fpl/entry/${preferences.manager || entry}` : null, 30_000);
+  const historical = shown && shown.event.id !== data?.event.id;
   useTeamColorCatalog();
   const date = localDate();
   const games = useResource<Match[]>(data && section === 'team' && !setup ? date : null, 30_000, undefined, fetchGames);
   const details = usePitchMatchDetails(games.data, data, view === 'pitch');
-  const exits = playerExits(data, games.data, details);
+  const exits = playerExits(preview || historical ? undefined : data, games.data, details);
   const leagues = visibleLeagues(ownProfile, preferences.leagues, preferences.leagueOrder);
   const deadline = data?.nextDeadline ? new Date(data.nextDeadline) : null;
   const deadlineClose = !!deadline && deadline.getTime() - Date.now() < 24 * 60 * 60 * 1000 && deadline.getTime() > Date.now();
@@ -117,9 +131,9 @@ export default function FantasyScreen() {
   };
   return <div className="fpl-page">
     <PageMeta title={setup ? 'FPL team settings' : 'Fantasy Premier League'} description={setup ? 'Connect your Top Scores app or choose your FPL team.' : 'Follow your FPL squad, live points, rivals and leagues.'} />
-    <header className="fpl-heading"><div><h1>{setup ? 'FPL team settings' : data ? `${data.event.name}: ${data.profile.name}` : 'Fantasy Premier League'}</h1>{!setup && deadline && <p className={`fpl-deadline${deadlineClose ? ' is-close' : ''}`}>Next transfer deadline · <time dateTime={deadline.toISOString()}>{deadline.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</time>{deadlineClose && <strong> · Less than 24 hours</strong>}</p>}</div>{entry && !setup && <div className="fpl-toolbar">{data && <label><select aria-label="Gameweek" value={data.event.id} onChange={e => change({ event: Number(e.target.value) })}>{[...data.events].reverse().map(gw => <option key={gw.id} value={gw.id}>{gw.name}</option>)}</select></label>}
-        <button onClick={squad.retry} disabled={squad.loading}> {squad.loading ? 'Refreshing…' : 'Refresh'}</button>
-        <button onClick={async () => { try { const url = new URL(location.href); url.searchParams.set('entry', String(entry)); await navigator.clipboard.writeText(url.href); setMessage('Link copied. It shares public FPL data only.'); } catch { setMessage('Copy the page address to share this team.'); } }}>Share</button>
+    <header className="fpl-heading"><div><h1>{setup ? 'FPL team settings' : data ? data.profile.name : 'Fantasy Premier League'}</h1>{!setup && deadline && <p className={`fpl-deadline${deadlineClose ? ' is-close' : ''}`}>Next transfer deadline · <time dateTime={deadline.toISOString()}>{deadline.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</time>{deadlineClose && <strong> · Less than 24 hours</strong>}</p>}</div>{!setup && <Link className="fpl-scout-link" to="/fpl/scout">Scout</Link>}{entry && !setup && (!squad.service || data) && <div className="fpl-toolbar">{data && <label><select aria-label="Gameweek" value={week} onChange={e => choose(Number(e.target.value))}>{upcoming && <option value={upcoming.gw}>Gameweek {upcoming.gw}</option>}{[...data.events].reverse().map(gw => <option key={gw.id} value={gw.id}>{gw.name}</option>)}</select></label>}
+        {!squad.service && <button onClick={refreshSquad} disabled={squad.loading}> {squad.loading ? 'Refreshing…' : 'Refresh'}</button>}
+        <button onClick={async () => { try { const url = new URL(location.href); url.searchParams.set('entry', String(entry)); if (historical && shown) url.searchParams.set('event', String(shown.event.id)); await navigator.clipboard.writeText(url.href); setMessage('Link copied. It shares public FPL data only.'); } catch { setMessage('Copy the page address to share this team.'); } }}>Share</button>
 </div>}</header>
     {!entry || setup ? <>
       <FantasyConnection sync={sync} onImport={id => navigate(id ? '/fpl?entry=' + id : '/fpl')} />
@@ -128,22 +142,45 @@ export default function FantasyScreen() {
       <p>Follow your published squad, live points and rivals with your FPL manager ID. No password needed.</p>
       <IDForm label="Manager ID or FPL team link" onSubmit={saveManager} button="Follow my team" />
       <p className="fpl-muted">Find your ID in the address of your Points page on the official FPL website, for example /entry/123456/event/12.</p>
-      <p className="fpl-muted">{sync.connected ? 'Changing your team here also updates it in the app.' : 'Saved on this browser.'} Pre-deadline transfers and private lineups are not available.</p>
+      <p className="fpl-muted">{sync.connected ? 'Changing your team here also updates it in the app.' : 'Saved on this browser.'} The pitch and Scout can use private squad details if you enable sharing for this browser in the app.</p>
       <a href="https://fantasy.premierleague.com/" target="_blank" rel="noreferrer">Open Fantasy Premier League ↗</a>
       {setup && <button onClick={() => route.state?.fromFpl ? navigate(-1) : navigate('/fpl')}>Back to FPL</button>}
     </section></> : <>
       {message && <p role="status">{message}</p>}
-      {squad.error && <p className="fpl-error" role="alert">{squad.error} {data && 'Showing the last successful update.'} <button onClick={squad.retry}>Retry</button></p>}
+      {data?.awaitingPublication && <p role="status">The deadline has passed. Showing the last published team until FPL releases the new picks.</p>}
+      {squad.service ? (
+        <section className={data ? 'fpl-update is-cached' : 'fpl-update'}>
+          <span className="fpl-server-ball" aria-hidden="true" />
+          <div role="status">
+            <h2>{squad.error}</h2>
+            <p>{squad.service === 'waiting' && 'FPL may be updating. '}
+              {data ? 'Showing your last saved team. Scores may be out of date. We’ll keep checking.' : 'We’ll keep checking and show your team as soon as it’s ready.'}</p>
+          </div>
+          <button onClick={refreshSquad} disabled={squad.loading}>{squad.loading ? 'Checking…' : 'Check now'}</button>
+        </section>
+      ) : squad.error && <p className="fpl-error" role="alert">{squad.error} {data && 'Showing the last successful update.'} <button onClick={refreshSquad}>Retry</button></p>}
       {!data && !squad.error && <div className="fpl-loading" role="status">Loading published squad…</div>}
       {data && <>
         {section === 'team' && <>
-          <div className="fpl-manager-strip" aria-label="Your team and rivals by gameweek score">{[...pool.filter(team => team.profile.id === preferences.manager), ...sortSquads(pool.filter(team => team.profile.id !== preferences.manager))].map(team => <button className={`fpl-manager-pill${team.profile.id === preferences.manager ? ' is-you has-rival-separator' : ''}`} key={team.profile.id} aria-pressed={team.profile.id === entry} aria-label={`${team.profile.name}${team.profile.id === preferences.manager ? ', your team' : ''}, ${team.points} points`} onClick={() => selectManager(team.profile.id)}><span className="fpl-manager-circle"><ManagerBadge profile={team.profile} /><b>{team.points}</b></span><span>{managerInitials(team.profile)}</span></button>)}<button className="fpl-manager-add" onClick={() => setAddingRival(value => !value)} aria-expanded={addingRival}><span>＋</span>Add</button></div>
+          <div className="fpl-manager-strip" aria-label="Your team and rivals by gameweek score">{[...pool.filter(team => team.profile.id === preferences.manager), ...sortSquads(pool.filter(team => team.profile.id !== preferences.manager))].map(team => <button className={`fpl-manager-pill${team.profile.id === preferences.manager ? ' is-you has-rival-separator' : ''}`} key={team.profile.id} aria-pressed={team.profile.id === entry} aria-label={`${team.profile.name}${team.profile.id === preferences.manager ? ', your team' : ''}, ${team.points} points`} onClick={() => selectManager(team.profile.id)}><span className="fpl-manager-circle"><ManagerBadge profile={team.profile} />{!preview && <b>{team.points}</b>}</span><span>{managerInitials(team.profile)}</span></button>)}<button className="fpl-manager-add" onClick={() => setAddingRival(value => !value)} aria-expanded={addingRival}><span>＋</span>Add</button></div>
           {addingRival && <div ref={addRivalForm}><IDForm label="Rival manager ID or team link" button="Add rival" onSubmit={async id => { await addRival(id); setAddingRival(false); }} /></div>}
-          <div className="fpl-dashboard"><section aria-label="Squad"><div className="fpl-pitch-controls"><div className="fpl-view-switch"><button aria-pressed={view === 'pitch'} onClick={() => setView('pitch')}>Pitch</button><button aria-pressed={view === 'table'} onClick={() => setView('table')}>Table</button></div>
+          <div className="fpl-dashboard"><section aria-label="Squad"><div className="fpl-week-row">
+            <div className="fpl-view-switch" role="group" aria-label="Pitch gameweek">
+              {[primary, secondary].map(id => id && <button key={id} aria-pressed={week === id} onClick={() => choose(id)}>
+                GW{id} {id === upcoming?.gw || (id === latest?.event.id && latest.started === false) ? 'team' : id === latest?.event.id && !latest.finalized && !latest.fixturesComplete ? 'live' : 'points'}
+              </button>)}
+            </div>
+            {preview ? <small>iPhone · {Math.max(0, Math.floor((Date.now()-preview.updated)/60000))}m ago{preview.chip && ' · ' + ({'3xc':'Triple Captain',bboost:'Bench Boost',freehit:'Free Hit',wildcard:'Wildcard'}[preview.chip] ?? preview.chip)}</small>
+              : own && data.preferUpcoming && data.nextDeadline && !upcoming ? <Link to="/fpl/settings">Show next team · Sync iPhone</Link> : null}
+          </div>
+          <div className="fpl-pitch-controls"><div className="fpl-view-switch"><button aria-pressed={view === 'pitch'} onClick={() => setView('pitch')}>Pitch</button><button aria-pressed={view === 'table'} onClick={() => setView('table')}>Table</button></div>
             <div className="fpl-metric-select"><label>Player detail <select value={metric} onChange={e => setMetric(e.target.value)}>{[['opponent', 'Opposition'], ['now_cost', 'Price'], ['difficulty', 'Difficulty'], ['selected_by_percent', 'Ownership %'], ['ownership_count', 'Ownership count'], ['form', 'Form'], ['points_per_game', 'Points / match'], ['total_points', 'Total points'], ['minutes', 'Minutes / start'], ['ep_next', 'Next GW expected points']].map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label></div></div>
-            {view === 'pitch' ? <><div className="fpl-pitch" ref={pitch}><PitchMarkings /><div className="fpl-pitch-stat fpl-points-stat"><span>{data.finalized ? 'Final points' : 'Live points'}</span><strong>{data.points}</strong><small>GW average: {data.event.average_entry_score}</small></div><div className="fpl-pitch-stat fpl-value-stat"><span>Team value</span><strong>{money(data.history.value)}</strong></div>{[1, 2, 3, 4].map(position => <div className="fpl-position" key={position}>{data.players.filter(p => p.pickPosition <= 11 && p.element_type === position).map(p => <PlayerCard key={p.id} exit={exits.get(p.id)} player={p} data={data} metric={metric} onClick={() => openPlayer(p.id)} />)}</div>)}</div><div className="fpl-bench"><h3>Bench <span>In substitution order</span></h3><div className="fpl-position">{data.players.filter(p => p.pickPosition > 11).map(p => <PlayerCard key={p.id} exit={exits.get(p.id)} player={p} data={data} metric={metric} onClick={() => openPlayer(p.id)} />)}</div></div></> : <div className="fpl-table-scroll"><table className="fpl-table"><thead><tr><th>Player</th><th>Role</th><th>Points</th><th>Price</th><th>Form</th><th>Owned</th></tr></thead><tbody>{data.players.map(p => <tr key={p.id}><th><button onClick={() => openPlayer(p.id)}>{p.web_name}</button></th><td>{p.isCaptain ? 'Captain' : p.isViceCaptain ? 'Vice captain' : p.pickPosition > 11 ? 'Bench' : 'Starter'}</td><td>{p.rawPoints} × {p.multiplier}</td><td>{money(p.now_cost)}</td><td>{p.form}</td><td>{p.selected_by_percent}%</td></tr>)}</tbody></table></div>}
-            <details className="fpl-breakdown" open={data.notes.length > 0}><summary>How your score is calculated · {data.points} pts</summary><p>{data.grossPoints} squad points − {data.transferCost} transfer cost = <strong>{data.points} net points</strong>.</p>{data.notes.map(note => <p key={note}>{note}</p>)}<p className="fpl-muted">{data.finalized ? 'Official FPL multipliers and substitutions are applied.' : 'Points may change. Substitutions are projected after all of a player’s fixtures finish; official confirmation follows.'}</p></details>
-          </section><aside className="fpl-rivals"><TodaysGames date={date} games={games} squad={historical ? currentOwn.data : ownSquad} /><div className="fpl-section-heading"><h2>Rivals</h2><span>GW {data.event.id}</span></div><div className="fpl-rivals-labels"><span>Team</span><span>GW</span><span>Total</span></div>
+            {!shown ? <p role="status">{past.error || 'Loading gameweek…'}</p> : <>
+            {view === 'pitch' ? <SquadPitch pointsLabel={showFixtures ? '' : shown.finalized ? 'Final points' : shown.fixturesComplete ? 'Provisional points' : 'Live points'} points={showFixtures ? null : shown.points} average={showFixtures ? null : shown.event.average_entry_score} value={money(preview?.value ?? shown.history.value)}
+              rows={[1, 2, 3, 4, 5].map(position => (preview?.players ?? shown.players).filter(p => position === 5 ? p.pickPosition > 11 : p.pickPosition <= 11 && p.element_type === position).map(p => <PlayerCard key={p.id} exit={exits.get(p.id)} player={p} data={shown} preview={showFixtures} metric={metric} onClick={() => openPlayer(p.id)} />))} /> : <div className="fpl-table-scroll"><table className="fpl-table"><thead><tr><th>Player</th><th>Role</th><th>{showFixtures ? 'Opponent' : 'Points'}</th><th>Price</th><th>Form</th><th>Owned</th></tr></thead><tbody>{(preview?.players ?? shown.players).map(p => <tr key={p.id}><th><button onClick={() => openPlayer(p.id)}>{p.web_name}</button></th><td>{p.isCaptain ? 'Captain' : p.isViceCaptain ? 'Vice captain' : p.pickPosition > 11 ? 'Bench' : 'Starter'}</td><td>{showFixtures ? opposition(p,shown) : `${p.rawPoints} × ${p.multiplier}`}</td><td>{money(p.now_cost)}</td><td>{p.form}</td><td>{p.selected_by_percent}%</td></tr>)}</tbody></table></div>}
+            {!showFixtures && <details className="fpl-breakdown" open={shown.notes.length > 0}><summary>How your score is calculated · {shown.points} pts</summary><p>{shown.grossPoints} squad points − {shown.transferCost} transfer cost = <strong>{shown.points} net points</strong>.</p>{shown.notes.map(note => <p key={note}>{note}</p>)}<p className="fpl-muted">{shown.finalized ? 'Official FPL multipliers and substitutions are applied.' : 'Points may change. Substitutions are projected after all of a player’s fixtures finish; official confirmation follows.'}</p></details>}
+            </>}
+          </section><aside className="fpl-rivals"><TodaysGames date={date} games={games} squad={ownSquad} /><div className="fpl-section-heading"><h2>Rivals</h2><span>GW {data.event.id}</span></div><div className="fpl-rivals-labels"><span>Team</span><span>GW</span><span>Total</span></div>
             {sortSquads(pool, true).map(team => <Rival key={team.profile.id} data={team}
               rank={1 + pool.filter(other => seasonTotal(other) > seasonTotal(team)).length}
               previous={completeRanks ? 1 + pool.filter(other => other.previousTotal! > team.previousTotal!).length : 0}
@@ -168,25 +205,86 @@ function IDForm({ label, onSubmit, button, kind = 'entry' }: { label: string; on
   return <form className="fpl-id-form" onSubmit={submit}><label>{label}<input value={input} onChange={e => setInput(e.target.value)} placeholder="e.g. 123456" required maxLength={300} /></label><button disabled={busy} type="submit">{busy ? 'Checking…' : button}</button>{error && <p className="fpl-error" role="alert">{error}</p>}</form>;
 }
 type PitchExit = 'sent off' | 'substituted off';
-function PlayerCard({ player: p, data, metric, onClick, exit }: { exit?: PitchExit; player: SquadPlayer; data: Squad; metric: string; onClick: () => void }) {
-  const incoming = data.substitutions.some(s => s.incoming === p.id), outgoing = data.substitutions.some(s => s.outgoing === p.id);
+function opposition(p: SquadPlayer, data: Squad) { return p.fixtures.map(f => `${teamName(data.teams, f.team_h === p.team ? f.team_a : f.team_h, true)} (${f.team_h === p.team ? 'H' : 'A'})`).join(' · ') || 'No fixture'; }
+
+function PlayerCard({ player: p, data, metric, onClick, exit, preview }: { preview?: boolean; exit?: PitchExit; player: SquadPlayer; data: Squad; metric: string; onClick: () => void }) {
+  const incoming = !preview && data.substitutions.some(s => s.incoming === p.id), outgoing = !preview && data.substitutions.some(s => s.outgoing === p.id);
   const sentOff = exit === 'sent off' || (p.fixtures.length === 1 ? p.stats.red_cards > 0 :
     p.fixtures.some(f => f.started && !f.finished && !f.finished_provisional && p.redCardFixtures?.includes(f.id)));
   const live = p.inPlay && !exit && !sentOff;
   const displayPoints = p.pickPosition <= 11 ? p.rawPoints * p.multiplier : p.rawPoints;
   let detail: string;
-  if (metric === 'opponent') detail = p.fixtures.map(f => `${teamName(data.teams, f.team_h === p.team ? f.team_a : f.team_h, true)} (${f.team_h === p.team ? 'H' : 'A'})`).join(' · ') || 'No fixture';
+  if (metric === 'opponent') detail = opposition(p,data);
   else if (metric === 'difficulty') detail = p.fixtures.map(f => `FDR ${f.team_h === p.team ? f.team_h_difficulty : f.team_a_difficulty}/5`).join(' · ') || 'No fixture';
   else if (metric === 'now_cost') detail = money(p.now_cost);
   else if (metric === 'ownership_count') detail = `≈ ${Math.round(data.totalPlayers * Number(p.selected_by_percent) / 100).toLocaleString()}`;
   else if (metric === 'minutes') detail = `${Math.round(p.minutes / Math.max(p.starts, 1))} mins / start`;
   else detail = String(p[metric as keyof Player] ?? '—') + (metric === 'selected_by_percent' ? '%' : metric === 'ep_next' ? ' xP' : '');
-  return <button className={`fpl-player${live ? ' is-live' : ''}${incoming ? ' is-incoming' : ''}${outgoing ? ' is-outgoing' : ''}`} onClick={onClick} aria-label={`${p.first_name} ${p.second_name}, ${displayPoints} points${sentOff ? ', sent off' : exit ? ', substituted off' : ''}${p.isCaptain ? ', captain' : ''}${incoming ? ', included substitute' : ''}${outgoing ? ', replaced starter' : ''}`}>
-    <span className={`fpl-player-detail difficulty-${p.fixtures[0] ? (p.fixtures[0].team_h === p.team ? p.fixtures[0].team_h_difficulty : p.fixtures[0].team_a_difficulty) : 0}`}>{detail}</span><span className="fpl-player-photo" data-initials={p.web_name.slice(0, 2).toUpperCase()}><PlayerPortrait key={p.code} player={p} />{(p.isCaptain || p.isViceCaptain) && <b>{p.isCaptain ? 'C' : 'V'}</b>}{p.status !== 'a' && <span title={p.news || 'Availability concern'} aria-label={p.news || 'Availability concern'}>!</span>}</span>
-    <strong>{p.web_name}</strong><span className="fpl-player-score">{p.started || p.stats.minutes ? displayPoints : '—'}{live && <small> LIVE</small>}</span><span className="fpl-player-events">{p.stats.goals_scored > 0 && <span title="Goals">⚽{p.stats.goals_scored}</span>}{p.stats.assists > 0 && <span title="Assists" aria-label={`${p.stats.assists} assists`}><b className="fpl-assist-icon">A</b>{p.stats.assists}</span>}{p.stats.yellow_cards > 0 && <span title="Yellow card">🟨</span>}{(sentOff || p.stats.red_cards > 0) && <span title="Sent off">🟥</span>}{exit === 'substituted off' && !sentOff && <span className="fpl-sub-off" title="Substituted off">↓</span>}</span>{incoming && <small>↑ Included</small>}{outgoing && <small>↓ Replaced</small>}
+  const first = p.fixtures[0];
+  const difficulty = first ? (first.team_h === p.team ? first.team_h_difficulty : first.team_a_difficulty) : 0;
+  return <PitchCard player={p} onClick={onClick} label={`${p.first_name} ${p.second_name}, ${preview ? opposition(p,data) : displayPoints + ' points'}${sentOff ? ', sent off' : exit ? ', substituted off' : ''}${p.isCaptain ? ', captain' : ''}${incoming ? ', included substitute' : ''}${outgoing ? ', replaced starter' : ''}`}
+    className={`${live ? 'is-live ' : ''}${incoming ? 'is-incoming ' : ''}${outgoing ? 'is-outgoing' : ''}`}
+    role={p.isCaptain ? 'C' : p.isViceCaptain ? 'V' : undefined}
+    warning={p.status !== 'a' ? p.news || 'Availability concern' : undefined}
+    detail={preview && metric === 'opponent' ? '' : detail} difficulty={difficulty}
+    score={preview ? <span className={`fpl-opposition difficulty-${difficulty}`}>{opposition(p,data)}</span> : <>{p.started || p.stats.minutes ? displayPoints : '—'}{live && <small> LIVE</small>}</>}
+    events={<>{p.stats.goals_scored > 0 && <span title="Goals">⚽{p.stats.goals_scored}</span>}{p.stats.assists > 0 && <span title="Assists" aria-label={`${p.stats.assists} assists`}><b className="fpl-assist-icon">A</b>{p.stats.assists}</span>}{p.stats.yellow_cards > 0 && <span title="Yellow card">🟨</span>}{(sentOff || p.stats.red_cards > 0) && <span title="Sent off">🟥</span>}{exit === 'substituted off' && !sentOff && <span className="fpl-sub-off" title="Substituted off">↓</span>}</>}
+    footer={<>{incoming && <small>↑ Included</small>}{outgoing && <small>↓ Replaced</small>}</>} />;
+}
+
+export function SquadPitch({rows, pointsLabel, points, average, value}: {
+  rows: ReactNode[][]; pointsLabel: string; points: ReactNode; average?: number | null; value: string;
+}) {
+  const pitch = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = pitch.current;
+    if (!element) return;
+    const fit = () => {
+      const nav = document.querySelector('.main-nav');
+      const inset = nav && getComputedStyle(nav).position === 'fixed' ? nav.getBoundingClientRect().height : 0;
+      const height = Math.max(228, (window.visualViewport?.height ?? window.innerHeight) - inset - (element.getBoundingClientRect().top + window.scrollY) - 8);
+      element.style.setProperty('--pitch-available-height', `${height}px`);
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(element.closest('.fpl-page')!);
+    element.closest('.fpl-page')?.querySelectorAll('.fpl-heading,.fpl-manager-strip,.fpl-week-row,.fpl-pitch-controls').forEach(node => observer.observe(node));
+    const header = document.querySelector('.site-header');
+    if (header) observer.observe(header);
+    const nav = document.querySelector('.main-nav');
+    if (nav) observer.observe(nav);
+    window.visualViewport?.addEventListener('resize', fit);
+    window.addEventListener('resize', fit);
+    return () => { observer.disconnect(); window.visualViewport?.removeEventListener('resize', fit); window.removeEventListener('resize', fit); };
+  }, []);
+  return <>
+    <div className="fpl-pitch" ref={pitch}>
+      <PitchMarkings />
+      {points != null && <div className="fpl-pitch-stat fpl-points-stat"><span>{pointsLabel}</span><strong>{points}</strong>{average != null && <small>GW average: {average}</small>}</div>}
+      <div className="fpl-pitch-stat fpl-value-stat"><span>Team value</span><strong>{value}</strong></div>
+      {rows.slice(0,4).map((row,i)=><div className="fpl-position" key={i}>{row}</div>)}
+    </div>
+    <div className="fpl-bench"><h3>Bench <span>In substitution order</span></h3><div className="fpl-position">{rows[4]}</div></div>
+  </>;
+}
+
+type PortraitPlayer = Pick<Player,'code' | 'web_name'>;
+export function PitchCard({player, onClick, label, className, role, warning, detail, difficulty, score, events, footer}: {
+  player: PortraitPlayer; onClick: () => void; label: string; className: string; role?: string; warning?: string;
+  detail: string; difficulty?: number | null; score: ReactNode; events?: ReactNode; footer?: ReactNode;
+}) {
+  return <button className={('fpl-player '+className).trim()} onClick={onClick} aria-label={label} title={label}>
+    <span className={`fpl-player-detail difficulty-${difficulty ?? 0}`}>{detail}</span>
+    <span className="fpl-player-photo" data-initials={player.web_name.slice(0,2).toUpperCase()}>
+      <PlayerPortrait key={player.code} player={player} />
+      {role && <b>{role}</b>}
+      {warning && <span title={warning} aria-label={warning}>!</span>}
+    </span>
+    <strong>{player.web_name}</strong><span className="fpl-player-score">{score}</span>
+    <span className="fpl-player-events">{events}</span>{footer}
   </button>;
 }
-function PlayerPortrait({ player }: { player: Player }) {
+function PlayerPortrait({ player }: { player: PortraitPlayer }) {
   const [source, setSource] = useState(0);
   const candidates = playerImageCandidates(player);
   return source < candidates.length ? <img src={candidates[source]} width="110" height="140" alt="" loading="lazy" onError={() => setSource(value => value + 1)} /> : <span className="fpl-portrait-fallback" aria-label="Portrait unavailable">{player.web_name.slice(0, 2).toUpperCase()}</span>;
@@ -264,6 +362,7 @@ function matchContribution(match: Match, squad?: Squad) {
   let points = 0;
   const names: string[] = [];
   for (const { player, fixture } of matchPlayers(match, squad)) {
+    if (player.multiplier <= 0) continue;
     names.push(player.web_name);
     points += player.multiplier * (player.fixtures.length === 1 ? player.rawPoints : player.fixturePoints?.[fixture.id] ?? 0);
   }
@@ -286,8 +385,11 @@ function TodaysGames({ squad, date, games }: { squad?: Squad; date: string; game
         <small className={live ? 'fixture-state live-clock' : undefined}>{live && <><span className="live-dot" aria-hidden="true" /><span className="sr-only">Live </span></>}
           {match.scoreStatus === 'NS' ? displayTime(match.time) : displayStatus(match)}</small><span>{match.homeShortName || match.homeTeam}</span>
         <strong>{score}</strong><span>{match.awayShortName || match.awayTeam}</span>
-        {contribution && <b className="fpl-game-points" data-colour={pointsColour(contribution.points)} title={contribution.names.join(', ')}
-          aria-label={`${contribution.points} FPL points from ${contribution.names.join(', ')}`}>{contribution.points} {Math.abs(contribution.points) === 1 ? 'pt' : 'pts'}</b>}
+        {contribution ? <b className="fpl-game-points" data-colour={pointsColour(contribution.points)} title={contribution.names.join(', ')}
+          aria-label={`${contribution.points} FPL points from ${contribution.names.join(', ')}`}>{contribution.points} {Math.abs(contribution.points) === 1 ? 'pt' : 'pts'}</b>
+          : squad && <b className="fpl-game-points" data-colour="grey" title="No scoring FPL players">
+            <span aria-hidden="true">-</span><span className="sr-only">No scoring FPL players</span>
+          </b>}
       </Link>;
     })}
   </section>;
@@ -321,7 +423,7 @@ function useRivalSquads(ids: number[], event?: number) {
   }, [key, event]);
   return Object.fromEntries(Object.entries(squads).filter(([, value]) => value.event.id === event));
 }
-function PitchMarkings() {
+export function PitchMarkings() {
   return <svg className="fpl-pitch-markings" viewBox="0 0 600 800" preserveAspectRatio="none" aria-hidden="true"><rect x="12" y="12" width="576" height="776" rx="18" /><path d="M12 400H588M160 12V150H440V12M230 12V65H370V12M160 788V650H440V788M230 788V735H370V788" /><circle cx="300" cy="400" r="75" /><circle cx="300" cy="400" r="3" /><path d="M240 150Q300 205 360 150M240 650Q300 595 360 650" /></svg>;
 }
 function Leagues({ data, profile, selected, preferences, persist, select, selectManager }: { data: Squad; profile?: Profile; selected: number | null; preferences: Preferences; persist: (p: Preferences) => void; select: (id: number) => void; selectManager: (id: number) => void }) {
@@ -336,7 +438,7 @@ function Leagues({ data, profile, selected, preferences, persist, select, select
     {result.data && <><div className="fpl-table-scroll"><table className="fpl-table"><thead><tr><th>Rank</th><th>Change</th><th>Team / manager</th><th>GW</th><th>Overall</th></tr></thead><tbody>{result.data.standings.results.map(row => <tr key={row.entry} onClick={() => selectManager(row.entry)} className={row.entry === preferences.manager ? 'is-you' : ''}><td>{row.rank.toLocaleString()}</td><td>{row.last_rank ? row.last_rank - row.rank > 0 ? `↑ ${row.last_rank - row.rank}` : row.last_rank - row.rank < 0 ? `↓ ${row.rank - row.last_rank}` : '—' : 'New'}</td><th><button className="fpl-league-team"><ManagerBadge profile={{ id: row.entry, club_badge_src: row.club_badge_src || undefined, player_first_name: row.player_name.split(/\s+/)[0], player_last_name: row.player_name.split(/\s+/).slice(1).join(' ') }} /><span>{row.entry_name}{row.entry === preferences.manager ? ' · You' : ''}<small>{row.player_name}</small></span></button></th><td>{row.event_total}</td><td>{row.total.toLocaleString()}</td></tr>)}</tbody></table></div><div className="fpl-pagination"><button disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Previous</button><span>Page {page}</span><button disabled={!result.data.standings.has_next} onClick={() => setPage(p => p + 1)}>Next</button></div></>}
   </section></div>;
 }
-function PlayerPanel({ id, ownSquad, rivals, picksComplete, onClose }: {
+export function PlayerPanel({ id, ownSquad, rivals, picksComplete, onClose }: {
   id: number; ownSquad?: Squad; rivals: Squad[]; picksComplete: boolean; onClose: () => void;
 }) {
   const pickedPlayer = (team: Squad) => team.players.some(player => player.id === id);

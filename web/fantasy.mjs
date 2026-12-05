@@ -1,19 +1,23 @@
+import maintenance from './server-shared/fpl_maintenance.cjs';
+import { preferUpcoming } from './pitch-week.mjs';
 import scoring from './server-shared/fantasy_public_score.cjs';
 
 export function createFantasyService(fetcher = fetch) {
   const cache = new Map(), pending = new Map();
+  const updates = maintenance.createMaintenance(() => cache.clear());
   // Bounded public cache. Never forward browser cookies or accept arbitrary URLs.
   async function get(path, ttl = 30_000) {
     const cached = cache.get(path);
-    if (cached && Date.now() - cached.time < ttl) return cached.value;
+    if (!updates.active() && cached && Date.now() - cached.time < ttl) return cached.value;
     if (pending.has(path)) return pending.get(path);
-    const work = (async () => {
-      let response;
+    const work = updates.run(async () => {
+      let response, body;
       for (let attempt = 0; attempt < 3; attempt++) {
         response = await fetcher(`https://fantasy.premierleague.com/api/${path}`, { signal: AbortSignal.timeout(10_000), headers: { Accept: 'application/json' } });
+        body = await response.text();
+        if (maintenance.updating(body)) throw maintenance.maintenanceError();
         if (response.status !== 429 && response.status < 500) break;
         if (attempt < 2) {
-          await response.body?.cancel();
           await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt));
         }
       }
@@ -23,17 +27,37 @@ export function createFantasyService(fetcher = fetch) {
         throw error;
       }
       let value;
-      try { value = await response.json(); } catch { throw new Error('FPL is updating. Please retry shortly.'); }
-      if (!value || typeof value !== 'object') throw new Error('FPL is updating. Please retry shortly.');
+      try { value = JSON.parse(body); } catch { throw new Error('FPL is temporarily unavailable. Please retry shortly.'); }
+      if (!value || typeof value !== 'object') throw new Error('FPL is temporarily unavailable. Please retry shortly.');
       cache.delete(path); cache.set(path, { value, time: Date.now() });
       while (cache.size > 160) cache.delete(cache.keys().next().value);
       return value;
-    })().finally(() => pending.delete(path));
+    }).catch(error => {
+      if (error.code === "FPL_GAME_UPDATING") throw Object.assign(new Error("The game is updating"), { status: 503, code: "fantasy_game_updating" });
+      throw error;
+    }).finally(() => pending.delete(path));
     pending.set(path, work);
     return work;
   }
   return {
     get,
+    async upcoming({ manager, gw, updated, team }) {
+      const bootstrap = await get('bootstrap-static/', 300_000);
+      const next = bootstrap.events.find(e => Date.parse(e.deadline_time) > Date.now());
+      if (next?.id !== gw || new Set(team.ids).size !== 15 ||
+          ![team.captain, team.vice].every(id => team.ids.slice(0, 11).includes(id)) || team.captain === team.vice) return null;
+      const fixtures = await get(`fixtures/?event=${gw}`, 60_000);
+      const players = team.ids.map((id, index) => {
+        const player = bootstrap.elements.find(p => p.id === id);
+        if (!player) return null;
+        return { ...scoring.publicPlayer(player), pickPosition: index + 1, isCaptain: id === team.captain,
+          isViceCaptain: id === team.vice, fixtures: fixtures.filter(f => [f.team_h, f.team_a].includes(player.team)),
+          stats: {}, rawPoints: 0, multiplier: 0, started: false, inPlay: false };
+      });
+      if (players.includes(null)) return null;
+      return { manager, gw, updated, deadline: next.deadline_time, players, chip: team.active,
+        value: players.reduce((sum,p) => sum + p.now_cost, 0) };
+    },
     async squad(entry, requestedEvent) {
       const [bootstrap, profile] = await Promise.all([get('bootstrap-static/', 300_000), get(`entry/${entry}/`, 60_000)]);
       const published = bootstrap.events.filter(e => Date.parse(e.deadline_time) <= Date.now());
@@ -43,7 +67,14 @@ export function createFantasyService(fetcher = fetch) {
         get(`entry/${entry}/event/${event.id}/picks/`), get(`event/${event.id}/live/`), get(`fixtures/?event=${event.id}`),
         event.id > (profile.started_event || 1) ? get(`entry/${entry}/event/${event.id - 1}/picks/`, 300_000)
           .then(previous => previous.entry_history.total_points).catch(() => null) : 0,
-      ]);
+      ]).catch(error => {
+        if (!requestedEvent && error.status === 404 && published.length > 1) return [];
+        throw error;
+      });
+      if (!picks) {
+        const previous = await this.squad(entry, published.at(-2).id);
+        return { ...previous, awaitingPublication: true, events: previous.events.slice(0,-1) };
+      }
       // A failed component never publishes a partial score/status snapshot.
       const compactEvent = ({ id, name, deadline_time, data_checked, average_entry_score, highest_score }) => ({ id, name, deadline_time, data_checked, average_entry_score, highest_score });
       const { id, name, player_first_name, player_last_name, summary_overall_points, summary_overall_rank, club_badge_src } = profile;
@@ -57,6 +88,9 @@ export function createFantasyService(fetcher = fetch) {
       }
       return { previousTotal, profile: { id, name, player_first_name, player_last_name, summary_overall_points, summary_overall_rank, club_badge_src,
           leagues: { classic: (profile.leagues?.classic || []).map(({ id, name, entry_rank, entry_last_rank, league_type }) => ({ id, name, entry_rank, entry_last_rank, league_type })) } },
+        started: fixtures.some(f => f.started || f.finished || f.finished_provisional),
+        fixturesComplete: fixtures.length > 0 && fixtures.every(f => f.finished || f.finished_provisional),
+        preferUpcoming: preferUpcoming(fixtures),
         nextDeadline: bootstrap.events.find(e => Date.parse(e.deadline_time) > Date.now())?.deadline_time || null,
         event: compactEvent(event), events: published.map(compactEvent), teams: bootstrap.teams.map(({ id, name, short_name }) => ({ id, name, short_name })), totalPlayers: bootstrap.total_players,
         ...score,
@@ -85,7 +119,12 @@ export function registerFantasy(app) {
       res.status(400).json({ error: 'Enter a valid FPL ID or gameweek.' }); return;
     }
     try { res.set('Cache-Control', 'no-store').json(await work(req)); }
-    catch (error) { res.status(error.status || 503).json({ error: error.message || 'FPL is temporarily unavailable.' }); }
+    catch (error) {
+      if (error.code === "fantasy_game_updating") maintenance.markResponse(res);
+      res.status(error.status || 503).json({
+      error: error.message || 'FPL is temporarily unavailable.',
+      code: error.code === 'fantasy_game_updating' ? error.code : undefined,
+    }); }
   });
   route('/api/fpl/entry/:id', req => service.squad(Number(req.params.id), Number(req.query.event) || undefined));
   route('/api/fpl/profile/:id', req => service.get(`entry/${req.params.id}/`, 60_000));

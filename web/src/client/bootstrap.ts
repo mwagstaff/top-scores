@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 
 export interface Seed {
+  scout?: import("./scout").Snapshot;
   fantasy?: import("./fantasyData").Squad;
   fantasyPath?: string;
   rendered?: boolean;

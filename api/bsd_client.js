@@ -699,6 +699,9 @@ module.exports = {
   setRequestObserver,
   getRateLimitState,
 
+  getPremierLeaguePredictions: () => _requestAllPages("/predictions", {
+    source: "bsd_predictions", reason: "scout", query: { league_id: 1 },
+  }),
   getLeagues,
   getLeague,
   getStandings,

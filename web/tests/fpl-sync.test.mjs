@@ -312,3 +312,37 @@ test('league order syncs both ways and older clients preserve it', () => {
  } finally {s.close();}
  assert.throws(()=>validatePreferences({...prefs(),leagueOrder:[-1]}),{status:400});
 });
+
+test('private pitch checks browser, manager and revocation even during fixture loading', async () => {
+  const app = express(), store = createSyncStore(':memory:');
+  const phone = store.create(prefs(), 'ios');
+  const browser = redeem(store, store.issue(phone.token));
+  const other = redeem(store, store.issue(phone.token));
+  const grant = allow => store.scoutPermission(phone.token, {browser:browser.deviceID,allow});
+  let revokeDuringLoad = false;
+  const service = registerFantasySync(app, {store, secure:false, fantasyService:{
+    async upcoming(snapshot) {
+      if (revokeDuringLoad) grant(false);
+      return {gw:snapshot.gw};
+    }
+  }});
+  const server = app.listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  const read = async (device, manager=1) => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/fpl-sync/pitch?manager=${manager}`, {
+      headers:{Cookie:`fpl-sync=${device.token}`}
+    });
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    return response.json();
+  };
+  try {
+    grant(true);
+    store.publishScout(phone.token,{manager:1,gw:14,team:{ids:Array.from({length:15},(_,i)=>i+1),captain:1,vice:2}});
+    assert.deepEqual(await read(browser),{gw:14});
+    assert.equal(await read(other),null);
+    assert.equal(await read(browser,2),null);
+    revokeDuringLoad=true;
+    assert.equal(await read(browser),null);
+  } finally { server.close(); service.close(); }
+});

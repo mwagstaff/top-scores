@@ -85,7 +85,7 @@ app.get("/fixtures", (req, res) => res.redirect(308, `/${req.originalUrl.include
 
 app.disable("x-powered-by");
 const fantasyService = registerFantasy(app);
-registerFantasySync(app);
+registerFantasySync(app, { fantasyService });
 registerFantasyAppLinks(app);
 registerArtwork(app, apiBaseUrl);
 
@@ -191,7 +191,10 @@ app.use(
         apiBaseUrl.endsWith("/") ? apiBaseUrl : `${apiBaseUrl}/`
       );
 
+      const cancellation = new AbortController();
+      if (suffix === "fantasy/scout/plan") res.once("close", () => cancellation.abort());
       const upstream = await fetchApiWithRetry(target, {
+        signal: cancellation.signal,
         method: req.method,
         headers: buildProxyHeaders(req.headers),
         body: shouldSendBody(req.method) ? req.body : undefined,
@@ -263,7 +266,7 @@ async function start() {
     const manifest = JSON.parse(await fs.promises.readFile(path.join(productionClientRoot, ".vite/manifest.json"), "utf8"));
     const routeAssets = url => {
       const route = new URL(url, canonicalOrigin).pathname;
-      const component = route.startsWith("/matches/") ? "MatchPage" : route.startsWith("/competitions/") ? "CompetitionPage" : route === "/tables" ? "TablesScreen" : (route === "/fpl" || route === "/fpl/settings") ? "FantasyScreen" : null;
+      const component = route === "/fpl/scout" ? "ScoutScreen" : route.startsWith("/matches/") ? "MatchPage" : route.startsWith("/competitions/") ? "CompetitionPage" : route === "/tables" ? "TablesScreen" : (route === "/fpl" || route === "/fpl/settings") ? "FantasyScreen" : null;
       const visited = new Set(), css = new Set(), scripts = new Set();
       const visit = key => {
         if (visited.has(key) || !manifest[key]) return;
@@ -330,7 +333,7 @@ async function fetchApiWithRetry(resource, init, options = {}) {
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
       const response = await fetch(resource, init);
-      if (!isRetryableApiStatus(response.status) || attempt === attempts) {
+      if (response.headers.get("X-FPL-Maintenance") === "confirmed" || !isRetryableApiStatus(response.status) || attempt === attempts) {
         return response;
       }
 

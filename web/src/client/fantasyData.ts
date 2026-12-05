@@ -11,6 +11,7 @@ export interface League { id: number; name: string; entry_rank: number; entry_la
 export interface Profile { club_badge_src?: string; id: number; name: string; player_first_name: string; player_last_name: string; summary_overall_points: number; summary_overall_rank: number; leagues: { classic: League[] } }
 export interface Event { id: number; name: string; deadline_time: string; data_checked: boolean; average_entry_score: number; highest_score: number }
 export interface Squad {
+  started?: boolean; awaitingPublication?: boolean; fixturesComplete?: boolean; preferUpcoming?: boolean;
   previousTotal: number | null; nextDeadline?: string | null; totalPlayers: number; profile: Profile; event: Event; events: Event[]; teams: Team[]; players: SquadPlayer[];
   substitutions: { incoming: number; outgoing: number; confirmed: boolean }[]; notes: string[];
   nextExpectedPoints: number | null; grossPoints: number; transferCost: number; points: number; finalized: boolean; chip: string | null;
@@ -45,15 +46,37 @@ export function readPreferences(): Preferences {
 export function savePreferences(value: Preferences): boolean {
   try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch { return false; }
 }
+export class FantasyServiceError extends Error {
+  readonly status: 'updating' | 'waiting';
+  constructor(status: 'updating' | 'waiting') {
+    super(status === 'updating' ? 'The game is updating' : 'Waiting for FPL');
+    this.status = status;
+  }
+}
+let resumePublicFplAt = 0;
+export function checkFplNow() { resumePublicFplAt = 0; }
 export async function fetchFantasy<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, { signal });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'FPL is temporarily unavailable.');
+  const publicFpl = path.startsWith('/api/fpl/');
+  if (publicFpl && Date.now() < resumePublicFplAt) throw new FantasyServiceError('updating');
+  let response, data;
+  try {
+    response = await fetch(path, { signal });
+    data = await response.json();
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new FantasyServiceError('waiting');
+  }
+  if (data?.code === 'fantasy_game_updating') {
+    if (publicFpl) resumePublicFplAt = Date.now() + 90_000;
+    throw new FantasyServiceError('updating');
+  }
+  if (response.status >= 500 || [408, 425, 429].includes(response.status)) throw new FantasyServiceError('waiting');
+  if (!response.ok) throw new Error(data?.error || 'FPL is temporarily unavailable.');
   return data;
 }
 export const money = (value: number) => `£${(value / 10).toFixed(1)}m`;
 export const teamName = (teams: Team[], id: number, short = false) => { const team = teams.find(t => t.id === id); return (short ? team?.short_name : team?.name) || 'Unknown'; };
-export const playerImage = (player: Player) => `https://resources.premierleague.com/premierleague25/photos/players/110x140/${player.code}.png`;
+export const playerImage = (player: Pick<Player, 'code'>) => `https://resources.premierleague.com/premierleague25/photos/players/110x140/${player.code}.png`;
 export const chipName = (chip: string) => ({ bboost: 'Bench Boost', '3xc': 'Triple Captain', wildcard: 'Wildcard', freehit: 'Free Hit' }[chip] || chip);
 
 export function visibleLeagues(profile: Profile | undefined, saved: Preferences['leagues'], order: number[] = []): League[] {
@@ -75,7 +98,7 @@ export function sortSquads(squads: Squad[], total = false): Squad[] {
   return [...squads].sort((a, b) => (total ? seasonTotal(b) - seasonTotal(a) : b.points - a.points) || a.profile.id - b.profile.id);
 }
 
-export const playerImageCandidates = (player: Player) => [playerImage(player), `https://resources.premierleague.com/premierleague/photos/players/110x140/p${player.code}.png`];
+export const playerImageCandidates = (player: Pick<Player, 'code'>) => [playerImage(player), `https://resources.premierleague.com/premierleague/photos/players/110x140/p${player.code}.png`];
 
 export function pointsColour(points: number) {
   if (points < 1) return 'red';

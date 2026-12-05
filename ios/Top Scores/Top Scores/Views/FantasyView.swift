@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 import ImageIO
 
 struct FantasyView: View {
+    @State private var scoutStore = ScoutStore()
     private static let currentInitialSetupVersion = 1
 
     private struct PendingFantasyRefreshRequest: Equatable {
@@ -101,6 +102,10 @@ struct FantasyView: View {
     @State private var rivalRankUpdateTask: Task<Void, Never>?
     @State private var showFantasySignIn = false
     @State private var shouldPresentFantasySignInAfterDisconnect = false
+    @State private var selectedPitchWeek: Int?
+    @State private var pitchNow = Date()
+    @State private var pitchViewport: CGFloat = 0
+    @State private var pitchTop: CGFloat = 0
     @State private var fantasyPitchDetailMode: FantasyPitchPlayerDetailMode = .opponent
     @State private var expectedPointsMetricGameweekID: Int?
     @FocusState private var isRivalEntryInputFocused: Bool
@@ -122,6 +127,14 @@ struct FantasyView: View {
     private let fantasyRefreshTimer = Timer.publish(every: 30.0, on: .main, in: .common).autoconnect()
     var body: some View {
         lifecycleBoundView
+            .task(id: "\(preferences.apiBaseURL)|\(managerEntryID)|\(scenePhase == .active)") {
+                let base = preferences.apiBaseURL
+                let manager = Int(managerEntryID)
+                if !scoutStore.matches(base, manager) { scoutStore = ScoutStore() }
+                guard scenePhase == .active else { return }
+                await scoutStore.warm(base, manager: manager)
+            }
+            .task(id: scoutStore.request) { await scoutStore.calculate(preferences.apiBaseURL) }
             .sheet(isPresented: $showWebsiteConnection) { FantasyConnectionView() }
 
     }
@@ -141,6 +154,18 @@ struct FantasyView: View {
                                 title: "FPL",
                                 subtitle: nil
                             )
+                            .frame(maxWidth: .infinity)
+                            .overlay(alignment: .trailing) {
+                                NavigationLink {
+                                    FantasyScoutView(base: preferences.apiBaseURL, manager: Int(managerEntryID), store: scoutStore)
+                                        .id(managerEntryID)
+                                        .toolbar(.visible, for: .navigationBar)
+                                } label: {
+                                    Label("Scout", systemImage: "binoculars.fill").font(.headline)
+                                        .foregroundStyle(.black).padding(.horizontal, 16)
+                                        .frame(minHeight: 44).background(Color.mint, in: Capsule())
+                                }.padding(.trailing)
+                            }
                         }
 
                         Group {
@@ -294,7 +319,9 @@ struct FantasyView: View {
                 triggerLiveSubstitutionRefresh()
             }
             .onChange(of: isSelected) { _, selected in
+                pitchNow = Date()
                 guard selected else {
+                    selectedPitchWeek = nil
                     cancelFantasyAutomaticRetry(resetAttempt: false)
                     fantasyRefreshTask?.cancel()
                     fantasyRefreshTask = nil
@@ -332,6 +359,7 @@ struct FantasyView: View {
                 triggerLiveSubstitutionRefresh()
             }
             .onChange(of: scenePhase) { _, newValue in
+                pitchNow = Date()
                 guard newValue == .active else {
                     cancelFantasyAutomaticRetry(resetAttempt: false)
                     fantasyRefreshTask?.cancel()
@@ -499,11 +527,17 @@ struct FantasyView: View {
                     trackedLeagues: storedLeagues
                 )
             }
-            .onReceive(fantasyRefreshTimer) { _ in
+            .onReceive(fantasyRefreshTimer) { now in
+                pitchNow = now
                 guard isSelected,
                       scenePhase == .active,
                       isFantasySetupReadyForRefresh else { return }
-                triggerFantasyScoreRefresh()
+                if let deadline = fantasyViewModel.privatePitchDeadline,
+                   deadline <= now || now.timeIntervalSince(lastStartedFantasyRefreshAt ?? .distantPast) >= 120 {
+                    triggerFantasyRefresh(force: true)
+                } else {
+                    triggerFantasyScoreRefresh()
+                }
                 triggerLiveSubstitutionRefresh()
             }
             .task(id: sharedEntryPollingDeadline) {
@@ -598,10 +632,49 @@ struct FantasyView: View {
         return entryID
     }
 
+    private var ownPitch: FantasySquadDisplayData? {
+        let current = fantasyViewModel.data
+        guard let previous = fantasyViewModel.previousTeamData else { return current }
+        if selectedPitchWeek == previous.gameweekID { return previous }
+        if selectedPitchWeek == current?.gameweekID { return current }
+        if let deadline = fantasyViewModel.privatePitchDeadline, pitchNow < deadline,
+           pitchNow < (fantasyViewModel.pitchRollover ?? .distantFuture) { return previous }
+        return current ?? previous
+    }
+
+    @ViewBuilder private var pitchWeekControl: some View {
+        if (selectedManagerEntryID ?? currentManagerEntryID) == currentManagerEntryID,
+           let current = fantasyViewModel.data, let previous = fantasyViewModel.previousTeamData {
+            let upcoming = fantasyViewModel.privatePitchDeadline
+            Picker("Pitch gameweek", selection: Binding(
+                get: { ownPitch?.gameweekID ?? current.gameweekID },
+                set: { selectedPitchWeek = $0 }
+            )) {
+                Text("GW\(current.gameweekID) \(upcoming != nil ? "team" : current.hasActiveFixtures ? "live" : "points")").tag(current.gameweekID)
+                Text("GW\(previous.gameweekID) points").tag(previous.gameweekID)
+            }
+            .pickerStyle(.segmented)
+            if let deadline = upcoming, ownPitch?.gameweekID == current.gameweekID {
+                Text(deadline > pitchNow ? "Deadline \(deadline.formatted(.dateTime.weekday().day().month().hour().minute()))" : "Deadline passed · Waiting for published picks")
+                    .font(.caption.weight(.semibold))
+            }
+        } else {
+            scoringGameweekCaption
+        }
+    }
+
     private var linkedFantasyView: some View {
         FantasyContributionScrollView {
-            VStack(spacing: 12) {
-                if fantasyViewModel.isRefreshing {
+            VStack(spacing: 6) {
+                let waiting = fantasyViewModel.errorMessage != nil && fantasyViewModel.shouldAutomaticallyRetry
+                if waiting {
+                    FantasyUpdateCard(
+                        status: fantasyViewModel.serviceStatus,
+                        cached: fantasyViewModel.data != nil || fantasyViewModel.previousTeamData != nil,
+                        checking: fantasyViewModel.isLoading || fantasyViewModel.isRefreshing,
+                        retry: retryFantasyNow
+                    )
+                } else if fantasyViewModel.isRefreshing {
                     HStack(spacing: 8) {
                         ProgressView()
                             .controlSize(.small)
@@ -617,7 +690,7 @@ struct FantasyView: View {
                 if fantasyViewModel.data != nil || fantasyViewModel.previousTeamData != nil {
                     managerSwitcher
                     selectedManagerHeader
-                    scoringGameweekCaption
+                    pitchWeekControl
 
                     if let shareImportStatusMessage {
                         shareImportStatusCard(
@@ -629,7 +702,7 @@ struct FantasyView: View {
                     if let selectedManagerEntryID, selectedManagerEntryID != currentManagerEntryID {
                         selectedRivalTeam(entryID: selectedManagerEntryID)
                     } else {
-                        if let data = rivalsStandingsSquad ?? fantasyViewModel.data {
+                        if let data = ownPitch {
                             scoringTeamContent(data, expectedPoints: data.gameweekID == fantasyViewModel.data?.gameweekID
                                 ? fantasyViewModel.currentSquadProjectedGameweekPoints : nil)
                         }
@@ -644,7 +717,7 @@ struct FantasyView: View {
                     if isShowingProvisionalPointsMetric {
                         provisionalPointsInfoCard
                     }
-                } else if fantasyViewModel.isLoading {
+                } else if fantasyViewModel.isLoading && !waiting {
                     VStack(spacing: 10) {
                         ProgressView()
                         Text("Loading Fantasy score...")
@@ -656,7 +729,7 @@ struct FantasyView: View {
                     .hidden()
                 }
 
-                if let errorMessage = fantasyViewModel.errorMessage {
+                if !waiting, let errorMessage = fantasyViewModel.errorMessage {
                     errorCard(errorMessage)
                 }
 
@@ -673,8 +746,14 @@ struct FantasyView: View {
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.vertical, 8)
+            .coordinateSpace(name: "fantasyContent")
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pitchViewport = $0 }
+        .onAppear { pitchNow = Date() }
+        .onDisappear { selectedPitchWeek = nil }
+        .onChange(of: fantasyViewModel.data?.gameweekID) { selectedPitchWeek = nil }
+        .onChange(of: managerEntryID) { selectedPitchWeek = nil }
         .background(Color.clear)
         .refreshable {
             await fantasyViewModel.refresh(
@@ -701,6 +780,9 @@ struct FantasyView: View {
             selectedEntryID: selectedManagerEntryID ?? currentManagerEntryID,
             gameweekID: (rivalsStandingsSquad ?? fantasyViewModel.data)?.gameweekID,
             staleEntryIDs: fantasyViewModel.staleRivalEntryIDs,
+            hidesScores: fantasyViewModel.privatePitchDeadline != nil &&
+                ownPitch?.gameweekID == fantasyViewModel.data?.gameweekID &&
+                (selectedManagerEntryID ?? currentManagerEntryID) == currentManagerEntryID,
             select: { entryID in
                 selectedManagerEntryID = entryID
                 expectedPointsMetricGameweekID = nil
@@ -781,18 +863,21 @@ struct FantasyView: View {
         isExpectedPointsLoading: Bool = false
     ) -> some View {
         VStack(spacing: 12) {
-            if let chip = data.activeBadgeChip {
-                FantasyChipBadgeImage(chip: chip, width: 92)
-            }
             pitchSection(
                 data,
                 playerSelectionEnabled: true,
                 detailMode: $fantasyPitchDetailMode,
                 expectedPoints: expectedPoints,
                 teamValue: data.currentTeamValueMillions,
-                isExpectedPointsLoading: isExpectedPointsLoading
+                isExpectedPointsLoading: isExpectedPointsLoading,
+                fitsViewport: true
             )
+            .environment(\.showsUpcomingOpposition, data.scorePhase == .expected)
+            if let chip = data.activeBadgeChip {
+                FantasyChipBadgeImage(chip: chip, width: 92)
+            }
             benchSection(data, playerSelectionEnabled: true, detailMode: fantasyPitchDetailMode)
+                .environment(\.showsUpcomingOpposition, data.scorePhase == .expected)
             eventLegendSection(data)
             if data.isEstimatedScore {
                 scoreCalculationSection(data)
@@ -820,7 +905,8 @@ struct FantasyView: View {
     }
 
     private var isShowingProvisionalPointsMetric: Bool {
-        let selectedData = selectedManagerEntry?.squad ?? rivalsStandingsSquad ?? fantasyViewModel.data
+        let selectedData = (selectedManagerEntryID ?? currentManagerEntryID) == currentManagerEntryID
+            ? ownPitch : selectedManagerEntry?.squad ?? rivalsStandingsSquad
         guard let data = selectedData,
               data.scorePhase == .provisional else {
             return false
@@ -1812,7 +1898,7 @@ struct FantasyView: View {
             let rivalsUseCurrentGameweek = fantasyViewModel.rivalSquads.contains {
                 $0.squad.gameweekID == current.gameweekID
             }
-            if current.scorePhase == .provisional
+            if fantasyViewModel.privatePitchDeadline == nil || current.scorePhase == .provisional
                 || fantasyViewModel.hasStartedCurrentGameweekFixtures
                 || rivalsUseCurrentGameweek {
                 return current
@@ -2946,8 +3032,13 @@ struct FantasyView: View {
         teamValue: Double? = nil,
         isExpectedPointsLoading: Bool = false,
         showsPoints: Bool = true,
+        fitsViewport: Bool = false,
         finalPointsMetricTitle: String = "Final Points"
     ) -> some View {
+        let available = pitchViewport - pitchTop - 8
+        let layout = FantasyPitchSizing(available: fitsViewport && pitchViewport > 0 ? available : 600,
+                                       labelHeight: playerLabelHeight)
+        let portraitHeight = layout.portraitHeight
         let pitchExits = pitchExits(in: data)
         let pointsMetricTitle: String
         let pointsMetricValue: Double?
@@ -2989,7 +3080,7 @@ struct FantasyView: View {
             ZStack(alignment: .bottomTrailing) {
                 FantasyPitchBackground()
 
-                VStack(spacing: 8) {
+                VStack(spacing: layout.spacing) {
                     positionRow(
                         data.goalkeepers,
                         gameweekID: data.gameweekID,
@@ -2999,7 +3090,7 @@ struct FantasyView: View {
                         pitchExits: pitchExits,
                         hasTripleCaptainActive: data.hasTripleCaptainActive,
                         contributions: data.benchContributions,
-                        showsPoints: showsPoints
+                        showsPoints: showsPoints, portraitHeight: portraitHeight
                     )
                     positionRow(
                         data.defenders,
@@ -3010,7 +3101,7 @@ struct FantasyView: View {
                         pitchExits: pitchExits,
                         hasTripleCaptainActive: data.hasTripleCaptainActive,
                         contributions: data.benchContributions,
-                        showsPoints: showsPoints
+                        showsPoints: showsPoints, portraitHeight: portraitHeight
                     )
                     positionRow(
                         data.midfielders,
@@ -3021,7 +3112,7 @@ struct FantasyView: View {
                         pitchExits: pitchExits,
                         hasTripleCaptainActive: data.hasTripleCaptainActive,
                         contributions: data.benchContributions,
-                        showsPoints: showsPoints
+                        showsPoints: showsPoints, portraitHeight: portraitHeight
                     )
                     positionRow(
                         data.forwards,
@@ -3032,12 +3123,12 @@ struct FantasyView: View {
                         pitchExits: pitchExits,
                         hasTripleCaptainActive: data.hasTripleCaptainActive,
                         contributions: data.benchContributions,
-                        showsPoints: showsPoints
+                        showsPoints: showsPoints, portraitHeight: portraitHeight
                     )
                 }
                 .padding(.horizontal, 6)
-                .padding(.top, 14)
-                .padding(.bottom, 50)
+                .padding(.top, layout.top)
+                .padding(.bottom, layout.bottom)
 
                 if let teamValue {
                     HStack(alignment: .top, spacing: 8) {
@@ -3095,24 +3186,34 @@ struct FantasyView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
 
-                FantasyPitchDetailToggleButton(mode: detailMode)
-                    .padding(.bottom, 10)
-                    .padding(.leading, 10)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-
-                if data.hasActiveFixtures {
-                    FantasyPitchLivePill()
-                        .padding(.bottom, 12)
-                        .padding(.trailing, 12)
+                if !layout.compact {
+                    FantasyPitchDetailToggleButton(mode: detailMode)
+                        .padding(.bottom, 10)
+                        .padding(.leading, 10)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    if data.hasActiveFixtures {
+                        FantasyPitchLivePill().padding(12)
+                    }
                 }
             }
-            .frame(height: 4 * (78 + 2 * playerLabelHeight) + 64 + 24)
+            .environment(\.fantasyPortraitHeight, portraitHeight)
+            .frame(height: layout.height)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                fitsViewport ? proxy.frame(in: .named("fantasyContent")).minY : 0
+            } action: { if fitsViewport { pitchTop = $0 } }
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .stroke(Color.white.opacity(0.14), lineWidth: 1)
             }
             .shadow(color: Color.black.opacity(0.34), radius: 16, x: 0, y: 9)
+            if layout.compact {
+                HStack {
+                    FantasyPitchDetailToggleButton(mode: detailMode).frame(minHeight: 44)
+                    Spacer()
+                    if data.hasActiveFixtures { FantasyPitchLivePill() }
+                }
+            }
         }
     }
 
@@ -3126,8 +3227,9 @@ struct FantasyView: View {
         footer: String? = nil
     ) -> some View {
         let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let compact = pitchViewport > 0 && pitchViewport - pitchTop < 440
 
-        return VStack(spacing: 4) {
+        return VStack(spacing: compact ? 1 : 4) {
             VStack(spacing: 4) {
                 Text(title)
                     .font(.system(size: 9, weight: .bold, design: .rounded))
@@ -3140,11 +3242,11 @@ struct FantasyView: View {
                     centerText: displayValue,
                     tint: tint,
                     isLoading: isLoading,
-                    diameter: 52,
-                    lineWidth: 5
+                    diameter: compact ? 36 : 52,
+                    lineWidth: compact ? 3 : 5
                 )
             }
-            .padding(.vertical, 9)
+            .padding(.vertical, compact ? 2 : 9)
             .frame(width: 92)
             .background {
                 cardShape
@@ -3207,7 +3309,8 @@ struct FantasyView: View {
         pitchExits: [Int: FantasyPitchExit],
         hasTripleCaptainActive: Bool,
         contributions: [FantasyBenchContribution],
-        showsPoints: Bool = true
+        showsPoints: Bool = true,
+        portraitHeight: CGFloat = 78
     ) -> some View {
         GeometryReader { proxy in
             let count = max(players.count, 1)
@@ -3239,7 +3342,7 @@ struct FantasyView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(height: 78 + (showsPoints ? 2 : 1) * playerLabelHeight)
+        .frame(height: portraitHeight + (showsPoints ? 2 : 1) * playerLabelHeight)
     }
 
     private func benchSection(
@@ -3500,8 +3603,6 @@ struct FantasyView: View {
         Group {
             if fantasyViewModel.requiresAuthentication {
                 fantasySignInCard
-            } else if fantasyViewModel.shouldAutomaticallyRetry {
-                temporaryUnavailableCard(message)
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Fantasy data unavailable")
@@ -3543,62 +3644,6 @@ struct FantasyView: View {
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color(.secondarySystemGroupedBackground))
-        )
-    }
-
-    private func temporaryUnavailableCard(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(Color.accentColor.opacity(0.12))
-                    Circle()
-                        .stroke(Color.accentColor.opacity(0.22), lineWidth: 1)
-                    FantasyLionIconView(size: 26, scale: 0.94)
-                        .foregroundStyle(Color.accentColor)
-                }
-                .frame(width: 48, height: 48)
-                .accessibilityHidden(true)
-
-                Text("FPL is temporarily unavailable")
-                    .font(.headline)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Text(message)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(Color.accentColor)
-                    .accessibilityHidden(true)
-
-                Text("Trying again automatically…")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Color.primary.opacity(0.86))
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Trying to load FPL data again automatically")
-
-            Button("Try again now") {
-                retryFantasyNow()
-            }
-            .buttonStyle(.bordered)
-            .disabled(fantasyViewModel.isLoading || fantasyViewModel.isRefreshing)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 18)
-        .padding(.vertical, 20)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(Color.accentColor.opacity(0.12), lineWidth: 1)
         )
     }
 
@@ -4900,7 +4945,7 @@ struct FantasyView: View {
     }()
 }
 
-private struct FantasyPitchBackground: View {
+struct FantasyPitchBackground: View {
     var body: some View {
         GeometryReader { proxy in
             ZStack {
@@ -5056,6 +5101,19 @@ enum FantasyPitchPlayerDetailMode {
     }
 }
 
+struct FantasyPitchSizing {
+    let available: CGFloat
+    let labelHeight: CGFloat
+    var compact: Bool { available < 460 }
+    var spacing: CGFloat { compact ? 4 : 8 }
+    var top: CGFloat { compact ? 6 : 14 }
+    var bottom: CGFloat { compact ? 6 : 50 }
+    private var padding: CGFloat { top + bottom + 3 * spacing }
+    // Keep both labels legible at accessibility sizes, allowing vertical scrolling.
+    var portraitHeight: CGFloat { min(78, max(32, floor((available - padding) / 4 - 2 * labelHeight))) }
+    var height: CGFloat { padding + 4 * (portraitHeight + 2 * labelHeight) }
+}
+
 private enum FantasyPitchLayout {
     static func playerSpacing(for playerCount: Int, availableWidth: CGFloat) -> CGFloat {
         guard playerCount > 1 else { return 0 }
@@ -5150,7 +5208,14 @@ private struct FantasyPitchLivePill: View {
 
 enum FantasyPitchExit { case substitutedOff, sentOff }
 
+private extension EnvironmentValues {
+    @Entry var fantasyPortraitHeight: CGFloat = 78
+    @Entry var showsUpcomingOpposition = false
+}
+
 struct FantasyPlayerCard: View {
+    @Environment(\.fantasyPortraitHeight) private var portraitHeight
+    @Environment(\.showsUpcomingOpposition) private var showsUpcomingOpposition
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var labelHeight = 20.0
     let player: FantasyDisplayPlayer
@@ -5262,6 +5327,9 @@ struct FantasyPlayerCard: View {
 
     private var accessibilityLabelText: String {
         let fixtureDifficultyText = player.fixtureDifficulty.map { ", fixture difficulty \($0)" } ?? ""
+        if showsUpcomingOpposition {
+            return "\(player.displayName), \(opponentDisplayText)\(player.isCaptain ? ", captain" : player.isViceCaptain ? ", vice captain" : "")"
+        }
         let substitutionText = isSentOff ? ", sent off" : isSubstitutedOff ? ", substituted off" : ""
         let stateText = isSubstitutedOff || isSentOff ? "" : ", \(scoreState.accessibilityDescription)"
         let captainText = isTripleCaptain ? ", Triple Captain" : ""
@@ -5307,7 +5375,7 @@ struct FantasyPlayerCard: View {
     }
 
     var body: some View {
-        let profileImageSize = max(42, min(width * 0.88, 62))
+        let profileImageSize = min(portraitHeight - 2, max(42, min(width * 0.88, 62)))
         let cornerRadius = max(9, width * 0.15)
 
         VStack(spacing: 0) {
@@ -5324,6 +5392,7 @@ struct FantasyPlayerCard: View {
                 playerPortrait(size: profileImageSize)
 
                 portraitDetail
+                    .opacity(showsUpcomingOpposition && detailMode == .opponent ? 0 : 1)
                     .padding(4)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
@@ -5381,7 +5450,7 @@ struct FantasyPlayerCard: View {
                 .padding(4)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
-            .frame(width: width, height: 78)
+            .frame(width: width, height: portraitHeight)
 
             Text(player.displayName)
                 .font(.caption.weight(.bold))
@@ -5394,7 +5463,7 @@ struct FantasyPlayerCard: View {
                 .background(Color(red: 0.02, green: 0.12, blue: 0.08))
 
             if showsPoints {
-                Text(isInPlay ? "\(scoreLabel) LIVE" : scoreLabel)
+                Text(showsUpcomingOpposition ? opponentDisplayText : isInPlay ? "\(scoreLabel) LIVE" : scoreLabel)
                     .font(.caption.bold())
                     .monospacedDigit()
                     .lineLimit(1)

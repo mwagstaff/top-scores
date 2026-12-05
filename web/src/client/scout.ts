@@ -1,0 +1,142 @@
+export type Team = {
+  ids: number[];
+  captain: number;
+  vice: number;
+  bank?: number | null;
+  free?: number | null;
+  spent?: number | null;
+  used?: number | null;
+  sell: Record<number, number>;
+  chips: string[];
+  active?: string;
+  previousFreeHit?: boolean;
+};
+export type Player = {
+  id: number;
+  name: string;
+  full: string;
+  club: string;
+  pos: number;
+  code: number;
+  price: number;
+  available: boolean;
+  confidence: string;
+  reasons: string[];
+  weekly: { points: number; play: number }[];
+  details: {
+    gw: number;
+    opponent: string;
+    difficulty?: number | null;
+    points: number;
+    minutes: number;
+    win: number | null;
+    clean: number;
+    form: string;
+    opposition: string;
+    role: string;
+    forecast: boolean;
+    fallback: boolean;
+  }[];
+};
+export type Pick = {
+  ids: number[];
+  captain: number;
+  vice: number;
+  points: number;
+  formation: string;
+  cost: number;
+  benchPoints: number;
+  captainPoints: number;
+  hit?: number;
+  bank?: number;
+  free?: number;
+  proven?: boolean;
+  moves?: { out: number; in: number; sale: number; buy: number; playerGain: number; starts: boolean }[];
+};
+export type Plan = {
+  revision: string;
+  picks: Pick;
+  current?: Pick;
+  best?: Pick;
+  plans: Pick[];
+  warnings: string[];
+  total?: number;
+  holdTotal?: number;
+  chips: {
+    chip: string;
+    pick: Pick;
+    gain: number;
+    span: number;
+    use: boolean;
+    expiry: number;
+    later?: { gw: number; gain: number };
+  }[];
+};
+export type Snapshot = {
+  season: string;
+  weeks: number[];
+  deadline: string;
+  updated: string;
+  revision: string;
+  players: Player[];
+  warnings: string[];
+  standard: Pick;
+  unlimited: Pick;
+  stale?: boolean;
+  result?: { score: number; actual: Record<number, number>; used: number[]; captain: number };
+};
+export type History = {
+  season: string;
+  gw: number;
+  projected: number;
+  score: number | null;
+  average: number | null;
+  captainScore: number | null;
+  errors: Record<string, { mae: number | null; n: number }> | null;
+};
+export type Manager = { scores: Record<number, number>; team?: Team; gw?: number };
+export type Share = {
+  device?: string;
+  allowed?: boolean;
+  manager?: number;
+  updated?: number;
+  team?: Team;
+  gw?: number;
+};
+export const allChips = ["3xc", "bboost", "wildcard", "freehit"];
+export const positions = ["", "GK", "DEF", "MID", "FWD"];
+export const signed = (n: number) => (n > 0 ? "+" : "") + n.toFixed(1);
+export const toggle = <T>(list: T[], item: T) =>
+  list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
+export const emptyLocks = {
+  locked: [] as number[],
+  start: [] as number[],
+  exclude: [] as number[],
+  captain: undefined as number | undefined,
+};
+export const base = "/api/v1/fantasy/scout";
+export const date = (s: string | number) =>
+  new Date(s).toLocaleString("en-GB", {
+    timeZone: "Europe/London",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+export const pct = (n: number) => Math.round(n * 100) + "%";
+export function replacePlayer(t: Team, i: number, id: number): Team {
+  const old = t.ids[i],
+    ids = t.ids.slice(),
+    other = ids.indexOf(id),
+    sell = { ...t.sell };
+  if (other >= 0) ids[other] = old;
+  else delete sell[old];
+  ids[i] = id;
+  return {
+    ...t,
+    ids,
+    sell,
+    captain: t.captain === old && i < 11 ? id : t.captain,
+    vice: t.vice === old && i < 11 ? id : t.vice,
+  };
+}

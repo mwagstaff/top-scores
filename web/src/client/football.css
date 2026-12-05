@@ -2212,6 +2212,7 @@ a.match-h2h-row:hover { text-decoration: underline; }
 .player-live-stats:not(:empty) { padding: 0 0.75rem 0.75rem; }
 
 .fpl-game-points { text-align: center; border-radius: 20px; color: white; padding: 3px 6px; font-size: 11px; }
+.fpl-game-points[data-colour="grey"] { background: #626973; }
 .fpl-game-points[data-colour="red"] { background: #ab2c2a; }
 .fpl-game-points[data-colour="orange"] { background: #ed873f; color: #291406; }
 .fpl-game-points[data-colour="amber"] { background: #f2ba48; color: #281d06; }

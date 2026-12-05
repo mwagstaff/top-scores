@@ -7,6 +7,7 @@ struct FantasyAuthenticatedAPIClient {
     struct CurrentTeamResult {
         let entryID: Int
         let team: FantasyCurrentTeamResponse
+        let scout: ScoutPrivateInput?
     }
 
     typealias CookieProvider = () async -> [HTTPCookie]
@@ -59,7 +60,7 @@ struct FantasyAuthenticatedAPIClient {
 
         do {
             let team = try JSONDecoder().decode(FantasyCurrentTeamResponse.self, from: data)
-            return CurrentTeamResult(entryID: resolvedEntryID, team: team)
+            return CurrentTeamResult(entryID: resolvedEntryID, team: team, scout: try? JSONDecoder().decode(ScoutPrivateInput.self, from: data))
         } catch {
             throw FantasyPublicAPIError.decodeFailed(
                 operation: "fpl_current_team",
@@ -94,6 +95,7 @@ struct FantasyAuthenticatedAPIClient {
                 authentication: authentication
             )
         } catch let error as FantasyPublicAPIError {
+            if case .gameUpdating = error { throw error }
             if case .authenticationRequired = error {
                 throw error
             }
@@ -139,6 +141,10 @@ struct FantasyAuthenticatedAPIClient {
         guard let http = response as? HTTPURLResponse else {
             throw FantasyPublicAPIError.invalidHTTPResponse
         }
+        // Maintenance can also arrive as a successful response or a 403.
+        if let message = FantasyPublicAPIClient.extractGameUpdatingMessage(from: data) {
+            throw FantasyPublicAPIError.gameUpdating(operation: operation, message: message)
+        }
         if http.statusCode == 401 || http.statusCode == 403 {
             if authentication.accessToken != nil {
                 FantasyAuthSessionStore.clear()
@@ -147,9 +153,6 @@ struct FantasyAuthenticatedAPIClient {
         }
         guard (200...299).contains(http.statusCode) else {
             let body = String(data: data, encoding: .utf8) ?? ""
-            if body.lowercased().contains("the game is being updated") {
-                throw FantasyPublicAPIError.gameUpdating(operation: operation, message: body)
-            }
             throw FantasyPublicAPIError.badStatus(
                 http.statusCode,
                 operation: operation,

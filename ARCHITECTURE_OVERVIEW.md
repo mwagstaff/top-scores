@@ -72,7 +72,8 @@ flowchart LR
 | Club Elo Fixtures | Fixture-level probability metadata | Every 12 hours | No explicit retry in scheduler | enriches `match_details` |
 | FootballDatabase Rankings | Club ranking metadata | Every 12 hours | Explicit retry with exponential backoff and adaptive concurrency | `football_database_teams` |
 | National Elo Rankings | International ranking metadata | Every 12 hours | Explicit retry with exponential backoff | `national_elo_teams` |
-| Fantasy Premier League API | Bootstrap, fixtures, live event data | Bootstrap every 12 hours plus daily 03:00 UK refresh; fixtures every 6 hours; event live every 15 seconds | No explicit scheduler retry; upstream game-update state is surfaced | In-memory fantasy caches only |
+| Fantasy Premier League API | Bootstrap, fixtures, live event data | Bootstrap every 12 hours plus daily 03:00 UK refresh; fixtures every 6 hours; event live every 15 seconds | No explicit scheduler retry; upstream game-update state is surfaced | In-memory fantasy caches, plus the separate Scout archive below |
+| [FPL Scout](docs/FPL_SCOUT.md) | FPL history and availability, BSD results and predictions | API publication every 5 minutes or 2 minutes near deadline | Last unexpired selection and source warnings | Mongo deadline selections, inputs, player history and settled results |
 
 ### Retry details
 
@@ -121,7 +122,7 @@ flowchart LR
 | Matches list and match-detail responses | In-memory cache | Bootstrap/fallback only for some detail paths |
 | Competitions, channels, teams, tables | Redis-preferred, memory fallback | Main read path for metadata/table endpoints |
 | Match monitor and user preferences | Redis | Required operational dependency |
-| Fantasy/FPL | In-memory cache | Not part of operational Redis snapshot |
+| Fantasy/FPL | In-memory live cache and Mongo Scout archive | Not part of operational Redis snapshot |
 
 ### In-memory datasets
 

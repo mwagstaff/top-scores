@@ -2,7 +2,29 @@ import Foundation
 import Combine
 import os
 
-let fantasyTemporaryUnavailableUserMessage = "Fantasy Premier League’s servers are temporarily unavailable, so we can’t load your team right now. We’ll keep trying and show your FPL data as soon as it’s available again."
+enum FantasyServiceStatus {
+    case updating, waiting
+
+    init(error: Error) {
+        if let failure = error as? FantasyPublicAPIError, case .gameUpdating = failure {
+            self = .updating
+        } else if let failure = error as? APIClientError,
+                  case let .badStatus(_, _, body) = failure,
+                  body.contains("fantasy_game_updating") {
+            self = .updating
+        } else {
+            self = .waiting
+        }
+    }
+
+    var title: String { self == .updating ? "The game is updating" : "Waiting for FPL" }
+
+    func detail(cached: Bool) -> String {
+        let prefix = self == .waiting ? "FPL may be updating. " : ""
+        return prefix + (cached ? "Showing your last saved team. We’ll keep checking."
+            : "We’ll keep checking and show your team as soon as it’s ready.")
+    }
+}
 
 func fantasyLoadFailureShouldAutomaticallyRetry(_ error: Error) -> Bool {
     if let fantasyError = error as? FantasyPublicAPIError {
@@ -47,7 +69,7 @@ func fantasyLoadFailureShouldAutomaticallyRetry(_ error: Error) -> Bool {
 
 func fantasyUserFriendlyLoadErrorMessage(for error: Error) -> String {
     if fantasyLoadFailureShouldAutomaticallyRetry(error) {
-        return fantasyTemporaryUnavailableUserMessage
+        return FantasyServiceStatus(error: error).detail(cached: false)
     }
     return "We couldn’t load your Fantasy data right now. Please try again."
 }
@@ -98,6 +120,7 @@ final class FantasyViewModel: ObservableObject {
     @Published private(set) var isSeasonActive = false
     @Published private(set) var requiresAuthentication = false
     @Published private(set) var authenticatedEntryID: Int?
+    @Published private(set) var serviceStatus: FantasyServiceStatus = .waiting
     @Published private(set) var shouldAutomaticallyRetry = false
     @Published var errorMessage: String?
     @Published private(set) var matchHistoryRevision = 0
@@ -166,6 +189,13 @@ final class FantasyViewModel: ObservableObject {
     private let setupRivalPageWindowRadius = 1
     private let leagueStandingsPageSize = 50
     private let setupRivalCandidateLimit = 200
+
+    var pitchRollover: Date? {
+        guard let previousSquadSnapshot else { return nil }
+        return FantasyTeamGameweekResolver.pitchRollover(after: previousSquadSnapshot.fixtures)
+    }
+
+    @Published private(set) var privatePitchDeadline: Date?
 
     var activeFantasySeasonKey: String {
         let bootstrap = currentSquadBootstrap ?? cachedBootstrapLookup
@@ -286,6 +316,7 @@ final class FantasyViewModel: ObservableObject {
         cachedSeasonFixturesFetchedAt = nil
         currentSquadSnapshot = nil
         previousSquadSnapshot = nil
+        privatePitchDeadline = nil
         currentSquadBootstrap = nil
         currentSquadSeasonFixtures = []
         leagueEntryStatusGameweekID = nil
@@ -559,6 +590,8 @@ final class FantasyViewModel: ObservableObject {
             }
             let refreshedGameweek = refreshedBootstrap.events.first(where: { $0.id == snapshot.gameweek.id })
                 ?? snapshot.gameweek
+            // Re-fetch locked picks at the deadline, including last-minute changes.
+            if let deadline = privatePitchDeadline, deadline <= Date() { return true }
             let previousDataChecked = snapshot.gameweek.dataChecked == true
 
             let refreshedSnapshot = try await fetchCurrentScoreSnapshot(
@@ -622,7 +655,9 @@ final class FantasyViewModel: ObservableObject {
             rebuildMatchRowContext()
             errorMessage = nil
 
-            return !previousDataChecked && refreshedGameweek.dataChecked == true
+            return !previousDataChecked && (refreshedGameweek.dataChecked == true ||
+                (refreshedSnapshot.fixtures != snapshot.fixtures &&
+                 FantasyTeamGameweekResolver.pitchRollover(after: refreshedSnapshot.fixtures) != nil))
         } catch {
             if !Self.isCancellationError(error), rivalRefreshToken == refreshToken {
                 staleRivalEntryIDs.formUnion(configuredRivals.map(\.entryID))
@@ -1178,7 +1213,23 @@ final class FantasyViewModel: ObservableObject {
                 seasonActiveTask
             )
 
-            let currentTeamGameweek = resolvedCurrentTeamGameweek(events: bootstrapLookup.events)
+            if let gw = bootstrapLookup.events.first(where: { event in
+                guard let time = event.deadlineTime, let date = ISO8601DateFormatter().date(from: time) else { return false }
+                return date > Date()
+            })?.id, let team = currentTeamResult.scout?.team(for: gw, prices: Dictionary(uniqueKeysWithValues: bootstrapLookup.elements.compactMap { element in element.nowCost.map { (element.id, $0) } })) {
+                Task { await FantasyPreferenceSync.shared.publishScout(manager: activeEntryID, gameweek: gw, team: team) }
+            }
+            let published = FantasyTeamGameweekResolver.publishedWeek(bootstrapLookup.events)
+            let next = bootstrapLookup.events.first { $0.id == (published?.id ?? 0) + 1 }
+            let completed = published.map { week in
+                week.dataChecked == true || FantasyTeamGameweekResolver.pitchRollover(
+                    after: seasonFixtures.filter { $0.event == week.id }
+                ) != nil
+            } ?? false
+            let currentTeamGameweek = (completed ? next : nil) ?? published
+                ?? resolvedCurrentTeamGameweek(events: bootstrapLookup.events)
+            let usePublished = published?.id == currentTeamGameweek.id ||
+                FantasyTeamGameweekResolver.isLiveScoringGameweek(currentTeamGameweek)
             self.myProfile = fantasyStableEntryProfile(
                 existing: self.myProfile,
                 candidate: fetchedMyProfile,
@@ -1186,7 +1237,7 @@ final class FantasyViewModel: ObservableObject {
             )
             let resolvedMyProfile = self.myProfile
             let currentSnapshot: FantasySquadSnapshot
-            if FantasyTeamGameweekResolver.isLiveScoringGameweek(currentTeamGameweek) {
+            if usePublished {
                 currentSnapshot = try await fetchSquadSnapshot(
                     entryID: activeEntryID,
                     gameweek: currentTeamGameweek,
@@ -1195,7 +1246,10 @@ final class FantasyViewModel: ObservableObject {
             } else {
                 currentSnapshot = FantasySquadSnapshot(
                     gameweek: currentTeamGameweek,
-                    picksResponse: currentTeamResult.team.asPicksResponse(eventID: currentTeamGameweek.id),
+                    picksResponse: currentTeamResult.team.asPicksResponse(
+                        eventID: currentTeamGameweek.id,
+                        activeChip: currentTeamResult.scout?.team(for: currentTeamGameweek.id)?.active
+                    ),
                     liveResponse: FantasyEventLiveResponse(elements: []),
                     fixtures: seasonFixtures.filter { $0.event == currentTeamGameweek.id }
                 )
@@ -1212,10 +1266,11 @@ final class FantasyViewModel: ObservableObject {
                 seasonFixtures: mergedSeasonFixtures,
                 bootstrap: bootstrapLookup
             )
+            privatePitchDeadline = usePublished ? nil : currentTeamGameweek.deadlineTime.flatMap { ISO8601DateFormatter().date(from: $0) }
             currentSquadSnapshot = currentSnapshot
             currentSquadBootstrap = bootstrapLookup
             currentSquadSeasonFixtures = mergedSeasonFixtures
-            if FantasyTeamGameweekResolver.isLiveScoringGameweek(currentTeamGameweek) {
+            if usePublished {
                 prepareRivalScores(
                     accountID: activeEntryID,
                     gameweekID: currentTeamGameweek.id,
@@ -1238,9 +1293,7 @@ final class FantasyViewModel: ObservableObject {
             }
 
             let previousSnapshot: FantasySquadSnapshot?
-            if let previousGameweek = FantasyTeamGameweekResolver.previousTeamGameweek(
-                from: bootstrapLookup.events
-            ) {
+            if let previousGameweek = bootstrapLookup.events.first(where: { $0.id == currentTeamGameweek.id - 1 }) {
                 do {
                     let snapshot = try await fetchSquadSnapshot(
                         entryID: activeEntryID,
@@ -1276,8 +1329,7 @@ final class FantasyViewModel: ObservableObject {
                 rivalManagers: rivalManagers,
                 excludingEntryID: activeEntryID
             )
-            let shouldUseCurrentRivalStandings = FantasyTeamGameweekResolver
-                .isLiveScoringGameweek(currentSnapshot.gameweek)
+            let shouldUseCurrentRivalStandings = usePublished
             let rivalStandingsSnapshot = shouldUseCurrentRivalStandings
                 ? currentSnapshot
                 : previousSnapshot
@@ -1349,6 +1401,7 @@ final class FantasyViewModel: ObservableObject {
                 requiresAuthentication = true
             }
             staleRivalEntryIDs.formUnion(configuredRivals.map(\.entryID))
+            serviceStatus = FantasyServiceStatus(error: error)
             shouldAutomaticallyRetry = fantasyLoadFailureShouldAutomaticallyRetry(error)
             errorMessage = fantasyUserFriendlyLoadErrorMessage(for: error)
         }

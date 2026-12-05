@@ -1,3 +1,4 @@
+import maintenance from './server-shared/fpl_maintenance.cjs';
 import Database from 'better-sqlite3';
 import express from 'express';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
@@ -57,6 +58,11 @@ export function createSyncStore(filename = ':memory:', now = Date.now) {
   db.exec(`CREATE TABLE IF NOT EXISTS spaces (id TEXT PRIMARY KEY, preferences TEXT NOT NULL, revision INTEGER NOT NULL, touched INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE, token TEXT UNIQUE NOT NULL, label TEXT NOT NULL, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS pairs (token TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE, issuer TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS scout_grants (
+      browser TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+      phone TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+      manager INTEGER NOT NULL, expires INTEGER NOT NULL, payload TEXT, updated INTEGER
+    );
     CREATE INDEX IF NOT EXISTS devices_space ON devices(space);
     CREATE TABLE IF NOT EXISTS browser_pairs (
       id TEXT PRIMARY KEY, owner TEXT UNIQUE NOT NULL, scan TEXT UNIQUE NOT NULL,
@@ -83,6 +89,8 @@ export function createSyncStore(filename = ':memory:', now = Date.now) {
   };
   const save = (space, preferences) => {
     preferences = validatePreferences(preferences);
+    if (snapshot(space).preferences.manager !== preferences.manager)
+      db.prepare('DELETE FROM scout_grants WHERE browser IN (SELECT id FROM devices WHERE space = ?)').run(space);
     if (!equal(snapshot(space).preferences, preferences)) db.prepare('UPDATE spaces SET preferences = ?, revision = revision + 1, touched = ? WHERE id = ?').run(JSON.stringify(preferences), now(), space);
     return snapshot(space);
   };
@@ -101,6 +109,8 @@ export function createSyncStore(filename = ':memory:', now = Date.now) {
   return {
     close: () => db.close(),
     cleanup: () => db.transaction(() => {
+      db.prepare('DELETE FROM scout_grants WHERE expires <= ?').run(now());
+      db.prepare('UPDATE scout_grants SET payload = NULL WHERE updated < ?').run(now()-6*3600_000);
       db.prepare('DELETE FROM pairs WHERE expires <= ?').run(now());
       db.prepare('DELETE FROM browser_pairs WHERE expires <= ?').run(now());
       db.prepare('DELETE FROM devices WHERE expires <= ?').run(now());
@@ -172,9 +182,35 @@ export function createSyncStore(filename = ':memory:', now = Date.now) {
       return { status: 'connected', once: false, ...added };
     }),
     cancelBrowserPair: (owner, id) => db.prepare('DELETE FROM browser_pairs WHERE owner = ? AND id = ?').run(hash(owner || ''), id || ''),
+    scoutPermission: db.transaction((token,{browser,allow})=>{
+      const d=device(token), manager=snapshot(d.space).preferences.manager;
+      if(d.label!=='iPhone / iPad'||!manager||typeof allow!=='boolean'||!db.prepare("SELECT id FROM devices WHERE id=? AND space=? AND label='Web browser' AND expires>?").get(browser,d.space,now())) fail(403,'Choose a paired browser on your phone.');
+      if(allow) db.prepare('INSERT OR REPLACE INTO scout_grants(browser,phone,manager,expires) VALUES (?,?,?,?)').run(browser,d.id,manager,now()+30*86400_000);
+      else db.prepare('DELETE FROM scout_grants WHERE browser=?').run(browser);
+      return {ok:true};
+    }),
+    publishScout: db.transaction((token,{manager,gw,team})=>{
+      const d=device(token), valid=n=>Number.isInteger(n)&&n>0&&n<1e9;
+      if(d.label!=='iPhone / iPad'||manager!==snapshot(d.space).preferences.manager)fail(403,'Team does not match this connection.');
+      if(!valid(gw)||!Array.isArray(team?.ids)||team.ids.length!==15||!team.ids.every(valid)||!valid(team.captain)||!valid(team.vice))fail(400,'Invalid Scout squad.');
+      const amount=n=>Number.isInteger(n)&&n>=0&&n<10000?n:null;
+      const allowed=['3xc','bboost','freehit','wildcard'];
+      const clean={ids:team.ids,captain:team.captain,vice:team.vice,free:amount(team.free),bank:amount(team.bank),used:amount(team.used),spent:amount(team.spent),
+        sell:Object.fromEntries(team.ids.filter(id=>amount(team.sell?.[id])!=null).map(id=>[id,team.sell[id]])),
+        chips:allowed.filter(c=>team.chips?.includes(c)),active:allowed.includes(team.active)?team.active:'',previousFreeHit:team.previousFreeHit===true};
+      db.prepare('UPDATE scout_grants SET payload=?,updated=? WHERE phone=? AND manager=? AND expires>?').run(JSON.stringify({gw,team:clean}),now(),d.id,manager,now());
+      return {ok:true};
+    }),
+    scout: token=>{
+      const d=device(token);
+      const grant=db.prepare('SELECT g.* FROM scout_grants g JOIN devices d ON d.id=g.phone WHERE browser=? AND g.expires>? AND d.expires>?').get(d.id,now(),now());
+      const info={device:d.id.slice(0,8),allowed:!!grant};
+      if(!grant?.payload||grant.updated<now()-6*3600_000||grant.manager!==snapshot(d.space).preferences.manager)return info;
+      return {...info,manager:grant.manager,updated:grant.updated,...JSON.parse(grant.payload)};
+    },
     read: token => {
       const d = device(token);
-      return { ...snapshot(d.space), deviceID: d.id, devices: db.prepare('SELECT id, label FROM devices WHERE space = ? AND expires > ?').all(d.space, now()) };
+      return { ...snapshot(d.space), deviceID: d.id, devices: db.prepare('SELECT id, label FROM devices WHERE space = ? AND expires > ?').all(d.space, now()).map(row=>db.prepare('SELECT 1 FROM scout_grants WHERE browser=? AND phone=? AND expires>?').get(row.id,d.id,now())?{...row,scout:true}:row) };
     },
     update: db.transaction((token, input) => {
       const d = device(token), remote = snapshot(d.space);
@@ -221,7 +257,7 @@ export function createSyncStore(filename = ':memory:', now = Date.now) {
   };
 }
 
-export function registerFantasySync(app, { store = createSyncStore(process.env.FPL_SYNC_DB || join(homedir(), '.local/share/top-scores-web/fpl-sync.sqlite')), origin = process.env.TOP_SCORES_WEB_ORIGIN || 'https://top-scores.skynolimit.dev', secure = process.env.NODE_ENV === 'production' } = {}) {
+export function registerFantasySync(app, { fantasyService, store = createSyncStore(process.env.FPL_SYNC_DB || join(homedir(), '.local/share/top-scores-web/fpl-sync.sqlite')), origin = process.env.TOP_SCORES_WEB_ORIGIN || 'https://top-scores.skynolimit.dev', secure = process.env.NODE_ENV === 'production' } = {}) {
   const router = express.Router(), limits = new Map();
   // Both public hosts serve this app. Keep the QR URL on the configured
   // Universal Link host, while allowing each website's same-origin requests.
@@ -287,6 +323,18 @@ export function registerFantasySync(app, { store = createSyncStore(process.env.F
     }
     res.json(state);
   };
+  router.get('/pitch', route(async (req,res) => {
+    const key = token(req);
+    const snapshot = store.scout(key);
+    if (!snapshot.team || snapshot.manager !== Number(req.query.manager)) return res.json(null);
+    const pitch = await fantasyService.upcoming(snapshot);
+    // A grant can expire or be revoked while the public fixtures load.
+    const latest = store.scout(key);
+    res.json(latest.manager === snapshot.manager && latest.updated === snapshot.updated ? pitch : null);
+  }));
+  router.get('/scout',route((req,res)=>res.json(store.scout(token(req)))));
+  router.post('/scout/permission',route((req,res)=>res.json(store.scoutPermission(token(req),req.body))));
+  router.post('/scout',route((req,res)=>res.json(store.publishScout(token(req),req.body))));
   router.get('/state', route((req, res) => sendState(req, res, store.read(token(req)))));
   router.put('/state', route((req, res) => sendState(req, res, store.update(token(req), req.body))));
   router.post('/pair', route((req, res) => res.json(store.issue(token(req)))));
@@ -301,6 +349,11 @@ export function registerFantasySync(app, { store = createSyncStore(process.env.F
     if (!req.body.deviceID) res.clearCookie(cookieName, { httpOnly: true, secure, sameSite: 'strict', path: '/' });
     res.json({ ok: true });
   }));
+  router.use((error, _req, res, next) => {
+    if (error.code !== 'fantasy_game_updating') return next(error);
+    maintenance.markResponse(res);
+    res.status(503).json({ error: error.message, code: error.code });
+  });
   router.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.status ? error.message : 'Sync is temporarily unavailable. Your local settings are safe.', ...(error.snapshot ? { snapshot: error.snapshot, conflicts: error.conflicts } : {}) }));
   app.use('/api/fpl-sync', router);
   store.cleanup();

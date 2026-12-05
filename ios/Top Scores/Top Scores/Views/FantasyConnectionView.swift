@@ -60,7 +60,14 @@ struct FantasyConnectionView: View {
                     Section("Connected devices") {
                         Text("Changes sync while FPL is open. Offline changes are kept on this device and retried when you reconnect.").font(.footnote)
                         Button("Sync now") { Task { await sync.synchronize(); await sync.loadDevices() } }.disabled(sync.busy)
+                        Text("Match the browser code shown on its Scout page. Sharing lets this browser show your team on the FPL pitch and in Scout. It sends your upcoming picks, selling prices, bank, transfer allowance and chips for 30 days. Each snapshot expires after six hours. You can stop sharing at any time.").font(.footnote)
                         ForEach(sync.devices) { device in
+                            if device.label == "Web browser" {
+                                Toggle("Share pitch and Scout with \(device.id.prefix(8))", isOn: Binding(
+                                    get: { device.scout == true },
+                                    set: { value in Task { await sync.setScoutSharing(browser: device.id, allow: value) } }
+                                ))
+                            }
                             Button("Disconnect \(device.label)", role: .destructive) { Task { await sync.disconnect(deviceID: device.id) } }.disabled(sync.busy)
                         }
                         Button("Disconnect this device", role: .destructive) { Task { await sync.disconnect() } }.disabled(sync.busy)

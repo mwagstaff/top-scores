@@ -101,7 +101,7 @@ final class FantasyPreferenceSync: ObservableObject {
     @Published private(set) var status = ""
     @Published private(set) var conflict: FantasySyncSnapshot?
     @Published private(set) var devices: [Device] = []
-    struct Device: Decodable, Identifiable { let id: String; let label: String }
+    struct Device: Decodable, Identifiable { let id: String; let label: String; let scout: Bool? }
     private struct Session: Decodable { let token: String; let preferences: FantasySyncedPreferences; let revision: Int }
     private struct State: Decodable { let preferences: FantasySyncedPreferences; let revision: Int; let deviceID: String; let devices: [Device] }
     private struct OK: Decodable { let ok: Bool }
@@ -217,6 +217,24 @@ final class FantasyPreferenceSync: ObservableObject {
         if !useLocal { conflict.preferences.apply() }
         remember(conflict); self.conflict = nil
         await synchronize()
+    }
+
+    func setScoutSharing(browser: String, allow: Bool) async {
+        do {
+            let _: OK = try await request("scout/permission", body: ["browser": browser, "allow": allow])
+            await loadDevices()
+            status = allow ? "Pitch and Scout sharing enabled for 30 days. Pull down to refresh your team in FPL." : "Pitch and Scout sharing stopped."
+        } catch { handle(error) }
+    }
+
+    func publishScout(manager: Int, gameweek: Int, team: ScoutTeam) async {
+        guard connected, manager == FantasySyncedPreferences.local().manager else { return }
+        do {
+            let state: State = try await request("state")
+            guard state.preferences.manager == manager, state.devices.contains(where: { $0.scout == true }) else { return }
+            let _: OK = try await request("scout", body: ["manager": manager, "gw": gameweek, "team": try object(team)])
+        } catch is CancellationError { }
+        catch { status = "Private squad sharing could not refresh. Open FPL to retry." }
     }
 
     func loadDevices() async {

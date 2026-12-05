@@ -1,7 +1,6 @@
 import Foundation
 
 struct FantasyPublicAPIClient {
-    private static let gameUpdatingNeedle = "the game is being updated"
 
     private static func makeNoCacheSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
@@ -147,7 +146,7 @@ struct FantasyPublicAPIClient {
         }
     }
 
-    private static func extractGameUpdatingMessage(from data: Data) -> String? {
+    static func extractGameUpdatingMessage(from data: Data) -> String? {
         guard !data.isEmpty else { return nil }
 
         if let payload = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) {
@@ -191,7 +190,7 @@ struct FantasyPublicAPIClient {
             .lowercased()
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return normalized.contains(gameUpdatingNeedle)
+        return normalized.contains("game is being updated") || normalized.contains("game is updating")
     }
 }
 

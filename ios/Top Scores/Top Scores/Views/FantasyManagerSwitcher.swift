@@ -6,10 +6,11 @@ struct FantasyManagerSwitcher: View {
     let selectedEntryID: Int?
     let gameweekID: Int?
     let staleEntryIDs: Set<Int>
+    var hidesScores = false
     let select: (Int) -> Void
     let addRival: () -> Void
 
-    @ScaledMetric(relativeTo: .caption) private var scaledBadgeSize = 56.0
+    @ScaledMetric(relativeTo: .caption) private var scaledBadgeSize = 44.0
     private var badgeSize: CGFloat { min(scaledBadgeSize, 76) }
 
     var body: some View {
@@ -90,6 +91,7 @@ struct FantasyManagerSwitcher: View {
                         .overlay(Capsule().stroke(Color(.systemBackground), lineWidth: 2))
                         .fixedSize()
                         .offset(x: 7, y: -5)
+                        .opacity(hidesScores ? 0 : 1)
                 }
                 Text(initials)
                     .font(.caption.weight(.semibold))
@@ -101,7 +103,7 @@ struct FantasyManagerSwitcher: View {
         .buttonStyle(FantasyManagerPillButtonStyle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(entry.managerName), \(entry.teamName)\(entry.isUser ? ", your team" : "")")
-        .accessibilityValue(scoreAccessibilityValue(entry, stale: stale))
+        .accessibilityValue(hidesScores ? "" : scoreAccessibilityValue(entry, stale: stale))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityHint("Shows this manager’s team")
     }

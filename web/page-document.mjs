@@ -204,6 +204,15 @@ export function createPageRenderer(
       title = `${decodeURIComponent(url.pathname.slice(7))} · Team details`;
       description = `${title}: season statistics, fixtures, results, squad and manager.`;
       content = `<h1>${escape(title)}</h1><p>Loading team details…</p>`;
+    } else if (url.pathname === "/fpl/scout") {
+      title = "FPL Scout";
+      description = "Compare projected points, plan transfers and explore the next gameweek’s picks.";
+      const result = await rawData("/fantasy/scout");
+      if (result.value && Date.parse(result.value.deadline) > Date.now()) {
+        const s = result.value;
+        seed = { scout: { ...s, stale: result.stale || s.stale, players: s.players.filter(p => s.standard.ids.includes(p.id)) }, fetchedAt: result.time };
+      }
+      content = "<h1>FPL Scout</h1>";
     } else if (url.pathname === "/fpl/settings") {
       title = "FPL team settings";
       description = "Connect your Top Scores app or choose your FPL team.";

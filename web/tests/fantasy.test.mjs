@@ -72,3 +72,94 @@ test('live squad exposes the prior season total and separates double-gameweek po
   assert.deepEqual(squad.players[4].fixturePoints, { 71: 7, 83: -3 });
   assert.deepEqual(squad.players[4].redCardFixtures, [83]);
 });
+
+test('pitch rolls at 06:00 London after all fixtures, including both clock changes', async () => {
+  const {preferUpcoming} = await import('../pitch-week.mjs');
+  for (const [kickoff, boundary] of [
+    ['2026-12-03T20:00Z','2026-12-04T06:00Z'],
+    ['2026-03-28T20:00Z','2026-03-29T05:00Z'],
+    ['2026-10-24T19:00Z','2026-10-25T06:00Z'],
+  ]) {
+    const games = [{kickoff_time:kickoff,finished_provisional:true}];
+    const time = Date.parse(boundary);
+    assert.equal(preferUpcoming(games,time-1),false);
+    assert.equal(preferUpcoming(games,time),true);
+    assert.equal(preferUpcoming([...games,{finished:false}],time),false);
+    assert.equal(preferUpcoming([],time),false);
+  }
+});
+
+test('private pitch uses ordered saved picks and upcoming fixtures only', async () => {
+  const d=fixture();
+  d.bootstrap.events.push({id:2,deadline_time:'2099-01-01T11:00:00Z'});
+  const service=createFantasyService(async url=>Response.json(url.includes('bootstrap') ? d.bootstrap : [{team_h:2,team_a:1}]));
+  const team={ids:[12,2,3,4,5,6,7,8,9,10,11,1,13,14,15],captain:10,vice:9,bank:45};
+  const request={manager:7,gw:2,updated:1,team};
+  const pitch=await service.upcoming(request);
+  assert.deepEqual(pitch.players.map(p=>p.id),team.ids);
+  assert.equal(pitch.players[9].isCaptain,true);
+  assert.equal(pitch.players[8].isViceCaptain,true);
+  assert.equal(pitch.players[11].fixtures.length,1);
+  assert.equal(pitch.bank,undefined);
+  assert.equal(await service.upcoming({...request,gw:1}),null);
+  assert.equal(await service.upcoming({...request,team:{...team,vice:1}}),null);
+});
+
+test('deadline publication gap keeps the previous team labelled until new picks arrive', async () => {
+  const d=fixture();
+  d.bootstrap.events.push({id:2,deadline_time:'2020-01-08'});
+  let waiting=true;
+  const service=createFantasyService(async url=>{
+    if(waiting && url.includes('/event/2/picks/')) return new Response(null,{status:404});
+    return Response.json(url.includes('bootstrap-static') ? d.bootstrap : url.includes('/picks/') ? d.picks :
+      url.includes('/live/') ? d.live : url.includes('fixtures/') ? d.fixtures : {id:1,name:'Example'});
+  });
+  const old=await service.squad(1);
+  assert.equal(old.awaitingPublication,true);
+  assert.equal(old.event.id,1);
+  waiting=false;
+  assert.equal((await service.squad(1)).event.id,2);
+});
+
+test('explicit FPL maintenance survives successful, forbidden and unavailable responses', async () => {
+  for (const [status, body] of [[200, '"The game is being updated"'], [403, '{"detail":"The game is updating"}'], [503, '<h1>The game is updating and will be available soon.</h1>']]) {
+    const service = createFantasyService(async () => new Response(body, {status}));
+    await assert.rejects(service.get('bootstrap-static/'), {status:503, code:'fantasy_game_updating'});
+  }
+});
+
+test('missing picks and malformed responses do not claim confirmed maintenance', async () => {
+  const missing = createFantasyService(async () => new Response(null, {status:404}));
+  await assert.rejects(missing.get('picks/'), {status:404});
+  const malformed = createFantasyService(async () => new Response('<h1>Gateway failure</h1>'));
+  await assert.rejects(malformed.get('bootstrap-static/'), error => !error.code && /temporarily unavailable/.test(error.message));
+});
+
+test('confirmed updates mark public 503s and stop rival requests, ordinary failures stay actionable', async t => {
+  const { registerFantasy } = await import('../fantasy.mjs');
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => ++calls === 1
+    ? new Response('Bad gateway', {status:403})
+    : Response.json({detail:'The game is being updated.'}, {status:503}));
+  const routes = new Map();
+  registerFantasy({get:(path, handler) => routes.set(path, handler)});
+  async function profile(id) {
+    const headers = {};
+    const res = {
+      set(key, value) { headers[key] = value; return this; },
+      status(value) { this.statusCode = value; return this; },
+      json(value) { this.body = value; },
+    };
+    await routes.get('/api/fpl/profile/:id')({params:{id},query:{}},res);
+    assert.equal(res.statusCode,503);
+    return {headers, body:res.body};
+  }
+  assert.equal((await profile('1')).headers['X-FPL-Maintenance'],undefined);
+  for (const id of ['2','3','4']) {
+    const {headers,body} = await profile(id);
+    assert.equal(headers['X-FPL-Maintenance'],'confirmed');
+    assert.equal(headers['Retry-After'],'90');
+    assert.equal(body.code,'fantasy_game_updating');
+  }
+  assert.equal(calls,2);
+});

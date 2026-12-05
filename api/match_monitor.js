@@ -1623,9 +1623,6 @@ function buildMatchEvents(oldMatch, newMatch, monitorState, nowMs = Date.now(), 
     ? Math.max(0, Math.floor(monitorState.unresolvedAwayGoalCount))
     : 0;
   monitorState.goalTimelineBacklog = goalTimelineBacklog;
-  monitorState.unresolvedGoalCount = unresolvedGoalCount;
-  monitorState.unresolvedHomeGoalCount = unresolvedHomeGoalCount;
-  monitorState.unresolvedAwayGoalCount = unresolvedAwayGoalCount;
   const oldStatus = normalizeStatusToken(oldMatch && oldMatch.score_status);
   const newStatus = normalizeStatusToken(newMatch && newMatch.score_status);
   const previousHighestSnapshot =
@@ -1713,12 +1710,17 @@ function buildMatchEvents(oldMatch, newMatch, monitorState, nowMs = Date.now(), 
 
   const homeScoreDelta = currentSnapshot.home_score - previousSnapshot.home_score;
   const awayScoreDelta = currentSnapshot.away_score - previousSnapshot.away_score;
-  const expectedGoalDelta = Math.max(0, homeScoreDelta) + Math.max(0, awayScoreDelta);
-  if (expectedGoalDelta > 0) {
-    monitorState.unresolvedGoalCount += expectedGoalDelta;
-    monitorState.unresolvedHomeGoalCount += Math.max(0, homeScoreDelta);
-    monitorState.unresolvedAwayGoalCount += Math.max(0, awayScoreDelta);
-  }
+  // A score can be withdrawn before its scorer arrives. Cancel that side's
+  // pending increase so a later incident cannot trigger an alert at the old score.
+  // Preserve unassigned increases from older monitor state.
+  const unassignedGoals = Math.max(
+    0,
+    unresolvedGoalCount - unresolvedHomeGoalCount - unresolvedAwayGoalCount
+  );
+  monitorState.unresolvedHomeGoalCount = Math.max(0, unresolvedHomeGoalCount + homeScoreDelta);
+  monitorState.unresolvedAwayGoalCount = Math.max(0, unresolvedAwayGoalCount + awayScoreDelta);
+  monitorState.unresolvedGoalCount =
+    unassignedGoals + monitorState.unresolvedHomeGoalCount + monitorState.unresolvedAwayGoalCount;
 
   let newGoalEvents = [];
   if (monitorState.unresolvedGoalCount > 0 && goalTimelineBacklog.length > 0) {
