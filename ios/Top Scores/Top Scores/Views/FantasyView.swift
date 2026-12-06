@@ -103,6 +103,8 @@ struct FantasyView: View {
     @State private var showFantasySignIn = false
     @State private var shouldPresentFantasySignInAfterDisconnect = false
     @State private var selectedPitchWeek: Int?
+    @State private var scoutSquad: FantasySquadDisplayData?
+    @State private var scoutSelected = false
     @State private var pitchNow = Date()
     @State private var pitchViewport: CGFloat = 0
     @State private var pitchTop: CGFloat = 0
@@ -699,7 +701,9 @@ struct FantasyView: View {
                         )
                     }
 
-                    if let selectedManagerEntryID, selectedManagerEntryID != currentManagerEntryID {
+                    if scoutSelected, let scout = matchingScout {
+                        scoringTeamContent(scout, expectedPoints: nil)
+                    } else if let selectedManagerEntryID, selectedManagerEntryID != currentManagerEntryID {
                         selectedRivalTeam(entryID: selectedManagerEntryID)
                     } else {
                         if let data = ownPitch {
@@ -774,21 +778,69 @@ struct FantasyView: View {
             ?? managerSwitcherEntries.first
     }
 
+    private var comparisonWeek: Int? {
+        guard let ownPitch, ownPitch.scorePhase != .expected else { return nil }
+        return ownPitch.gameweekID
+    }
+
+    private var matchingScout: FantasySquadDisplayData? {
+        scoutSquad?.gameweekID == comparisonWeek ? scoutSquad : nil
+    }
+
+    private var comparison: (own: Int, scout: Int)? {
+        guard let ownPitch, let scout = matchingScout else { return nil }
+        return (ownPitch.resolvedCurrentScore, scout.resolvedCurrentScore)
+    }
+
+    private func hasLivePlayer(_ squad: FantasySquadDisplayData?) -> Bool {
+        guard let squad, squad.hasActiveFixtures else { return false }
+        let statuses = pitchStatuses(in: squad)
+        return squad.allPlayers.contains { $0.isInPlay(statuses[$0.elementID]) }
+    }
+
     private var managerSwitcher: some View {
-        FantasyManagerSwitcher(
-            entries: managerSwitcherEntries,
+        let entries = managerSwitcherEntries
+        let comparison = self.comparison
+        let liveIDs = Set(entries.filter { entry in
+            hasLivePlayer(entry.isUser && comparison != nil ? ownPitch : entry.squad)
+        }.map(\.entryID))
+        return FantasyManagerSwitcher(
+            entries: entries,
             selectedEntryID: selectedManagerEntryID ?? currentManagerEntryID,
             gameweekID: (rivalsStandingsSquad ?? fantasyViewModel.data)?.gameweekID,
             staleEntryIDs: fantasyViewModel.staleRivalEntryIDs,
+            liveEntryIDs: liveIDs,
+            scoutLive: hasLivePlayer(matchingScout),
             hidesScores: fantasyViewModel.privatePitchDeadline != nil &&
                 ownPitch?.gameweekID == fantasyViewModel.data?.gameweekID &&
                 (selectedManagerEntryID ?? currentManagerEntryID) == currentManagerEntryID,
+            comparison: comparison,
+            scoutSelected: scoutSelected && matchingScout != nil,
+            selectScout: {
+                selectedManagerEntryID = nil
+                scoutSelected = true
+                expectedPointsMetricGameweekID = nil
+            },
             select: { entryID in
+                scoutSelected = false
                 selectedManagerEntryID = entryID
                 expectedPointsMetricGameweekID = nil
             },
             addRival: prepareRivalEntrySheet
         )
+        .task(id: "\(preferences.apiBaseURL)|\(comparisonWeek ?? 0)|\(fantasyViewModel.pitchRevision)") {
+            guard let week = comparisonWeek else { scoutSquad = nil; return }
+            do {
+                let squad = try await fantasyViewModel.scoutPitch(base: preferences.apiBaseURL, week: week)
+                try Task.checkCancellation()
+                scoutSquad = squad
+            } catch {
+                // Keep the manager pitch usable. The next score refresh retries the comparison.
+                if !Task.isCancelled { scoutSquad = nil }
+            }
+        }
+        .onChange(of: comparisonWeek) { _, _ in scoutSelected = false }
+        .onChange(of: preferences.apiBaseURL) { _, _ in scoutSquad = nil; scoutSelected = false }
         .onChange(of: rivalManagers.map(\.entryID)) { _, ids in
             if let selectedManagerEntryID,
                selectedManagerEntryID != currentManagerEntryID,
@@ -799,8 +851,33 @@ struct FantasyView: View {
     }
 
     private var selectedManagerHeader: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                managerIdentity.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 6)
+                comparisonLabel.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                managerIdentity
+                comparisonLabel
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var comparisonLabel: some View {
+        if let comparison {
+            Text(ScoutPitchSelection.comparison(own: comparison.own, scout: comparison.scout))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.mint)
+        }
+    }
+
+    private var managerIdentity: some View {
         Group {
-            if let entry = selectedManagerEntry {
+            if scoutSelected, matchingScout != nil {
+                Text("Scout · £100m team").font(.subheadline.weight(.semibold))
+            } else if let entry = selectedManagerEntry {
                 (Text(entry.managerName).fontWeight(.semibold)
                     + Text(" · \(entry.teamName)").foregroundColor(.secondary))
                     .font(.subheadline)
@@ -905,8 +982,10 @@ struct FantasyView: View {
     }
 
     private var isShowingProvisionalPointsMetric: Bool {
-        let selectedData = (selectedManagerEntryID ?? currentManagerEntryID) == currentManagerEntryID
-            ? ownPitch : selectedManagerEntry?.squad ?? rivalsStandingsSquad
+        let selectedData = scoutSelected && matchingScout != nil ? matchingScout : (
+            (selectedManagerEntryID ?? currentManagerEntryID) == currentManagerEntryID
+                ? ownPitch : selectedManagerEntry?.squad ?? rivalsStandingsSquad
+        )
         guard let data = selectedData,
               data.scorePhase == .provisional else {
             return false
@@ -1607,6 +1686,7 @@ struct FantasyView: View {
                     return trimmed
                 }
             }
+            if scoutSelected, matchingScout != nil { return "Scout" }
             let ownTeamName = fantasyViewModel.myProfile?.name
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return ownTeamName.isEmpty ? "My Team" : ownTeamName
@@ -3039,7 +3119,7 @@ struct FantasyView: View {
         let layout = FantasyPitchSizing(available: fitsViewport && pitchViewport > 0 ? available : 600,
                                        labelHeight: playerLabelHeight)
         let portraitHeight = layout.portraitHeight
-        let pitchExits = pitchExits(in: data)
+        let pitchStatuses = pitchStatuses(in: data)
         let pointsMetricTitle: String
         let pointsMetricValue: Double?
         let pointsMetricDisplayValue: String?
@@ -3087,7 +3167,7 @@ struct FantasyView: View {
                         playerSelectionEnabled: playerSelectionEnabled,
                         detailMode: detailMode.wrappedValue,
                         scorePhase: data.scorePhase,
-                        pitchExits: pitchExits,
+                        pitchStatuses: pitchStatuses,
                         hasTripleCaptainActive: data.hasTripleCaptainActive,
                         contributions: data.benchContributions,
                         showsPoints: showsPoints, portraitHeight: portraitHeight
@@ -3098,7 +3178,7 @@ struct FantasyView: View {
                         playerSelectionEnabled: playerSelectionEnabled,
                         detailMode: detailMode.wrappedValue,
                         scorePhase: data.scorePhase,
-                        pitchExits: pitchExits,
+                        pitchStatuses: pitchStatuses,
                         hasTripleCaptainActive: data.hasTripleCaptainActive,
                         contributions: data.benchContributions,
                         showsPoints: showsPoints, portraitHeight: portraitHeight
@@ -3109,7 +3189,7 @@ struct FantasyView: View {
                         playerSelectionEnabled: playerSelectionEnabled,
                         detailMode: detailMode.wrappedValue,
                         scorePhase: data.scorePhase,
-                        pitchExits: pitchExits,
+                        pitchStatuses: pitchStatuses,
                         hasTripleCaptainActive: data.hasTripleCaptainActive,
                         contributions: data.benchContributions,
                         showsPoints: showsPoints, portraitHeight: portraitHeight
@@ -3120,7 +3200,7 @@ struct FantasyView: View {
                         playerSelectionEnabled: playerSelectionEnabled,
                         detailMode: detailMode.wrappedValue,
                         scorePhase: data.scorePhase,
-                        pitchExits: pitchExits,
+                        pitchStatuses: pitchStatuses,
                         hasTripleCaptainActive: data.hasTripleCaptainActive,
                         contributions: data.benchContributions,
                         showsPoints: showsPoints, portraitHeight: portraitHeight
@@ -3306,7 +3386,7 @@ struct FantasyView: View {
         playerSelectionEnabled: Bool,
         detailMode: FantasyPitchPlayerDetailMode,
         scorePhase: FantasySquadDisplayData.ScorePhase,
-        pitchExits: [Int: FantasyPitchExit],
+        pitchStatuses: [Int: FantasyPitchStatus],
         hasTripleCaptainActive: Bool,
         contributions: [FantasyBenchContribution],
         showsPoints: Bool = true,
@@ -3333,7 +3413,7 @@ struct FantasyView: View {
                         playerSelectionEnabled: playerSelectionEnabled,
                         detailMode: detailMode,
                         scorePhase: scorePhase,
-                        pitchExit: pitchExits[player.elementID],
+                        pitchStatus: pitchStatuses[player.elementID],
                         isTripleCaptain: hasTripleCaptainActive && player.isCaptain,
                         showsPoints: showsPoints,
                         contributions: contributions
@@ -3351,7 +3431,7 @@ struct FantasyView: View {
         detailMode: FantasyPitchPlayerDetailMode,
         showsPoints: Bool = true
     ) -> some View {
-        let exits = pitchExits(in: data)
+        let statuses = pitchStatuses(in: data)
         return VStack(alignment: .leading, spacing: 10) {
             Text("Bench")
                 .font(.headline)
@@ -3377,7 +3457,7 @@ struct FantasyView: View {
                             playerSelectionEnabled: playerSelectionEnabled,
                             detailMode: detailMode,
                             scorePhase: data.scorePhase,
-                            pitchExit: exits[player.elementID],
+                            pitchStatus: statuses[player.elementID],
                             isTripleCaptain: data.hasTripleCaptainActive && player.isCaptain,
                             showsPoints: showsPoints,
                             contributions: data.benchContributions
@@ -3432,7 +3512,7 @@ struct FantasyView: View {
         playerSelectionEnabled: Bool,
         detailMode: FantasyPitchPlayerDetailMode,
         scorePhase: FantasySquadDisplayData.ScorePhase,
-        pitchExit: FantasyPitchExit? = nil,
+        pitchStatus: FantasyPitchStatus? = nil,
         isTripleCaptain: Bool = false,
         showsPoints: Bool = true,
         contributions: [FantasyBenchContribution] = []
@@ -3447,7 +3527,7 @@ struct FantasyView: View {
                         width: width,
                         detailMode: detailMode,
                         scorePhase: scorePhase,
-                        pitchExit: pitchExit,
+                        pitchStatus: pitchStatus,
                         isTripleCaptain: isTripleCaptain,
                         showsPoints: showsPoints
                     )
@@ -3459,7 +3539,7 @@ struct FantasyView: View {
                     width: width,
                     detailMode: detailMode,
                     scorePhase: scorePhase,
-                    pitchExit: pitchExit,
+                    pitchStatus: pitchStatus,
                     isTripleCaptain: isTripleCaptain,
                     showsPoints: showsPoints
                 )
@@ -3472,39 +3552,41 @@ struct FantasyView: View {
         ))
     }
 
-    private func pitchExits(in data: FantasySquadDisplayData) -> [Int: FantasyPitchExit] {
+    private func pitchStatuses(in data: FantasySquadDisplayData) -> [Int: FantasyPitchStatus] {
         guard data.hasActiveFixtures else { return [:] }
 
-        var exits: [Int: FantasyPitchExit] = [:]
+        var statuses: [Int: FantasyPitchStatus] = [:]
         for baseMatch in matchesStore.matches
         where baseMatch.isInProgress && isPremierLeagueMatch(baseMatch) {
             let match = detailedLiveMatchesByID[baseMatch.id] ?? baseMatch
-            collectPitchExits(
+            collectPitchStatuses(
                 from: data.matchSquadSection(forTeamName: match.homeTeam),
                 lineup: match.teamLineups?.home, redCards: match.homeRedCards,
-                into: &exits
+                into: &statuses
             )
-            collectPitchExits(
+            collectPitchStatuses(
                 from: data.matchSquadSection(forTeamName: match.awayTeam),
                 lineup: match.teamLineups?.away, redCards: match.awayRedCards,
-                into: &exits
+                into: &statuses
             )
         }
-        return exits
+        return statuses
     }
 
-    private func collectPitchExits(
+    private func collectPitchStatuses(
         from section: FantasyMatchTeamSquadSection?,
         lineup: MatchTeamLineup?,
         redCards: [MatchRedCardEvent],
-        into exits: inout [Int: FantasyPitchExit]
+        into statuses: inout [Int: FantasyPitchStatus]
     ) {
         guard let section else { return }
         for player in section.starters + section.bench where player.hasActiveFixtureThisGameweek {
             if redCards.contains(where: { FantasyLiveScoringEngine.namesMatch($0.player, playerFullName: player.fullName, playerDisplayName: player.displayName) }) {
-                exits[player.elementID] = .sentOff
+                statuses[player.elementID] = .sentOff
             } else if FantasyLiveScoringEngine.hasBeenSubstitutedOff(player: player, lineup: lineup) {
-                exits[player.elementID] = .substitutedOff
+                statuses[player.elementID] = .substitutedOff
+            } else {
+                statuses[player.elementID] = FantasyLiveScoringEngine.isOnPitch(player: player, lineup: lineup) ? .playing : .inactive
             }
         }
     }
@@ -5206,7 +5288,18 @@ private struct FantasyPitchLivePill: View {
     }
 }
 
-enum FantasyPitchExit { case substitutedOff, sentOff }
+enum FantasyPitchStatus { case substitutedOff, sentOff, playing, inactive }
+
+extension FantasyDisplayPlayer {
+    func isSentOff(_ status: FantasyPitchStatus?) -> Bool {
+        status == .sentOff || (sentOffInActiveFixture ?? (redCards > 0))
+    }
+
+    func isInPlay(_ status: FantasyPitchStatus?) -> Bool {
+        hasActiveFixtureThisGameweek && !isSentOff(status) &&
+            (status == .playing || (status == nil && minutesPlayed > 0))
+    }
+}
 
 private extension EnvironmentValues {
     @Entry var fantasyPortraitHeight: CGFloat = 78
@@ -5222,9 +5315,9 @@ struct FantasyPlayerCard: View {
     let width: CGFloat
     let detailMode: FantasyPitchPlayerDetailMode
     let scorePhase: FantasySquadDisplayData.ScorePhase
-    let pitchExit: FantasyPitchExit?
-    private var isSubstitutedOff: Bool { pitchExit == .substitutedOff && !isSentOff }
-    private var isSentOff: Bool { pitchExit == .sentOff || (player.sentOffInActiveFixture ?? (player.redCards > 0)) }
+    let pitchStatus: FantasyPitchStatus?
+    private var isSubstitutedOff: Bool { pitchStatus == .substitutedOff && !isSentOff }
+    private var isSentOff: Bool { player.isSentOff(pitchStatus) }
     let isTripleCaptain: Bool
     let showsPoints: Bool
     @ObservedObject private var teamColorCatalog = TeamColorCatalog.shared
@@ -5234,7 +5327,7 @@ struct FantasyPlayerCard: View {
         width: CGFloat,
         detailMode: FantasyPitchPlayerDetailMode,
         scorePhase: FantasySquadDisplayData.ScorePhase,
-        pitchExit: FantasyPitchExit? = nil,
+        pitchStatus: FantasyPitchStatus? = nil,
         isTripleCaptain: Bool = false,
         showsPoints: Bool = true
     ) {
@@ -5242,7 +5335,7 @@ struct FantasyPlayerCard: View {
         self.width = width
         self.detailMode = detailMode
         self.scorePhase = scorePhase
-        self.pitchExit = pitchExit
+        self.pitchStatus = pitchStatus
         self.isTripleCaptain = isTripleCaptain
         self.showsPoints = showsPoints
     }
@@ -5252,7 +5345,7 @@ struct FantasyPlayerCard: View {
     }
 
     private var isInPlay: Bool {
-        player.hasActiveFixtureThisGameweek && !isSubstitutedOff && !isSentOff
+        player.isInPlay(pitchStatus)
     }
 
     private enum ScorePresentation {
@@ -5483,10 +5576,6 @@ struct FantasyPlayerCard: View {
                         lineWidth: 1.15
                     )
 
-                if isInPlay {
-                    RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(Color.mint.opacity(0.9), lineWidth: 1.3)
-                }
-
                 if isTripleCaptain {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .strokeBorder(Color(red: 0.36, green: 0.08, blue: 0.62), lineWidth: 4)
@@ -5504,6 +5593,11 @@ struct FantasyPlayerCard: View {
                             ),
                             lineWidth: 1.5
                         )
+                }
+                if isInPlay && showsPoints && !showsUpcomingOpposition {
+                    LivePulseBorder(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                        .padding(isTripleCaptain ? 4 : 0)
+                        .allowsHitTesting(false)
                 }
             }
         }

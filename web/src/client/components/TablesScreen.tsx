@@ -1,3 +1,4 @@
+import { useEscapeDismiss } from "../escape";
 import { compareCompetitions } from "../competitionOrdering";
 import "../styles.css";
 import "../tableScores.css";
@@ -299,6 +300,7 @@ function LeagueTableCard({
   scores: Map<string, TableScore>;
 }) {
   const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
+  useEscapeDismiss(expandedRows.size > 0, () => toggleRow([...expandedRows].at(-1)!));
   const visibleStageName = normalizeStageName(league.stageName);
   const logo = competitionLogo(league.leagueID, league.leagueName);
   const groups = league.groups.length > 0

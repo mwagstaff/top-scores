@@ -1,0 +1,16 @@
+[Unit]
+Description=Top Scores public FPL Scout evaluation
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/top-scores-scout-evaluation/app
+Environment=MONGODB_URI_TOP_SCORES=mongodb://127.0.0.1:27017/top_scores
+ExecStart=/usr/bin/node scout/study/shadow.js %h/.local/share/top-scores-scout-evaluation/data --watch
+Restart=always
+RestartSec=15
+Nice=10
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

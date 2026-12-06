@@ -34,6 +34,25 @@ export function KeyboardNavigation({ children }: PropsWithChildren) {
   const navigate = useNavigate();
   const view = useRef<MatchKeyboardView | null>(null);
   const home = useRef({ url: "/", query: "", match: "" });
+  // Keep the originating view across query changes within a detail page.
+  const parents = useRef<{ path: string; url: string; state: typeof location.state }[]>([]);
+  const previous = useRef(location);
+  const queries = useRef(new WeakMap<typeof location, string>());
+  useLayoutEffect(() => {
+    const from = previous.current;
+    previous.current = location;
+    if (from.pathname === location.pathname) return;
+    const stack = parents.current;
+    const index = stack.findIndex(item => item.path === location.pathname);
+    if (index >= 0) stack.length = index;
+    else if (/^\/(matches|teams|competitions)\//.test(location.pathname) ||
+             (location.pathname === '/fpl/scout' && from.pathname === '/fpl') ||
+             (location.pathname === '/fpl/settings' && from.pathname.startsWith('/fpl')) ||
+             (location.pathname === '/tv' && location.state?.matchGuideReturn)) {
+      stack.push({ path: from.pathname, url: from.pathname + from.search + from.hash,
+        state: { ...from.state, restoredMatchQuery: queries.current.get(from), keyboardReturn: true } });
+    } else stack.length = 0;
+  }, [location]);
   const previousScopes = useRef(new Map<string, MatchScope>());
   const selection = useRef({ href: "", index: 0, key: "" });
   const restoreMatch = useRef("");
@@ -48,6 +67,7 @@ export function KeyboardNavigation({ children }: PropsWithChildren) {
   const register = useMemo(() => (next: MatchKeyboardView) => {
     view.current = next;
     const current = locationRef.current;
+    queries.current.set(current, next.query);
     if (next.setScope) {
       for (const target of ["all", "top", "epl"] as const) {
         if (next.scope !== target) previousScopes.current.set(`${current.pathname}:${target}`, next.scope);
@@ -111,22 +131,31 @@ export function KeyboardNavigation({ children }: PropsWithChildren) {
     if (main) observer.observe(main, { childList: true, subtree: true });
     reconcile();
     const pointer = () => { clearSelection(); selection.current.href = ''; };
-    const goHome = () => {
-      setOverlay(null);
-      document.querySelectorAll<HTMLDialogElement>('dialog[open]').forEach(item => item.close());
+    const returnToPage = () => {
+      const parent = parents.current.at(-1);
+      if (parent && parent.path !== '/') {
+        navigate(parent.url, { state: parent.state });
+        return;
+      }
+      if (['/fpl/scout', '/fpl/settings'].includes(locationRef.current.pathname)) {
+        navigate('/fpl');
+        return;
+      }
       restoreMatch.current = home.current.match;
       navigate(home.current.url, { state: { restoredMatchQuery: home.current.query, keyboardReturn: true } });
       window.requestAnimationFrame(reconcile);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (event.key === 'Escape' && !event.repeat && !event.shiftKey) {
+      if (event.key === 'Escape' && event.repeat) { event.preventDefault(); return; }
+      if (event.key === 'Escape' && !event.shiftKey) {
+        if (document.querySelector('dialog[open]')) return;
         event.preventDefault();
-        // Other popovers may also listen for Escape; they can close normally.
-        goHome();
+        returnToPage();
         return;
       }
       if (editingTarget(event.target)) return;
+      if (!overlay && event.target instanceof HTMLElement && event.target.closest('dialog, [role="dialog"]')) return;
       if (event.key === '?' && !event.repeat && letters && overlay !== 'competitions') {
         event.preventDefault();
         setOverlay(current => current === 'help' ? null : 'help');
@@ -198,15 +227,15 @@ export function KeyboardNavigation({ children }: PropsWithChildren) {
     <div className="keyboard-navigation" data-letter-shortcuts={letters ? 'on' : 'off'}>
       {children}
       <button className="keyboard-help-launcher" onClick={() => setOverlay('help')} aria-keyshortcuts="?" aria-haspopup="dialog"><KeyHint>?</KeyHint> Keyboard help</button>
-      <dialog ref={dialog} className="keyboard-dialog" aria-labelledby="keyboard-dialog-title" onCancel={event => event.preventDefault()}>
+      <dialog ref={dialog} className="keyboard-dialog" aria-labelledby="keyboard-dialog-title" onCancel={() => setOverlay(null)}>
         <div className="keyboard-dialog-heading"><h2 id="keyboard-dialog-title">{overlay === 'competitions' ? 'Competitions' : 'Keyboard help'}</h2><button onClick={() => { setOverlay(null); returnFocus.current?.focus(); }} aria-label="Close">×</button></div>
         {overlay === 'competitions' ? <>
-          <p className="keyboard-description">Arrow keys to move · Enter to open · Esc to return home</p>
+          <p className="keyboard-description">Arrow keys to move · Enter to open · Esc to close</p>
           {catalogError && <p role="alert">Competitions unavailable. Close and try again.</p>}
           {!catalogError && !competitions.length && <p role="status">Loading competitions…</p>}
           <nav className="keyboard-competition-list" aria-label="Choose competition">{competitions.map(item => <Link key={item.id} to={`${competitionPath(item.name)}?date=${view.current?.date || new URLSearchParams(location.search).get('date') || localDate()}`} onClick={() => setOverlay(null)}>{item.name}</Link>)}</nav>
         </> : <>
-          <dl className="keyboard-help-list">{[['← →', 'Previous / next date'], ['↑ ↓', 'Previous / next match'], ['Enter', 'Open selected match'], ['/', 'Search matches'], ['S', 'Scores & fixtures'], ['A', 'Toggle All competitions'], ['O', 'Toggle Top teams'], ['P', 'Toggle Premier League teams'], ['D', 'Toggle match details'], ['V', 'TV guide for selected date'], ['T', 'Tables'], ['R', 'Results'], ['F', 'FPL'], ['C', 'Focus competitions; arrows then Enter'], ['Esc', 'Return to your previous homepage view'], ['?', 'Keyboard help']].map(([key, label]) => <div key={key}><dt><kbd>{key}</kbd></dt><dd>{label}</dd></div>)}</dl>
+          <dl className="keyboard-help-list">{[['← →', 'Previous / next date'], ['↑ ↓', 'Previous / next match'], ['Enter', 'Open selected match'], ['/', 'Search matches'], ['S', 'Scores & fixtures'], ['A', 'Toggle All competitions'], ['O', 'Toggle Top teams'], ['P', 'Toggle Premier League teams'], ['D', 'Toggle match details'], ['V', 'TV guide for selected date'], ['T', 'Tables'], ['R', 'Results'], ['F', 'FPL'], ['C', 'Focus competitions; arrows then Enter'], ['Esc', 'Close the current panel or return to the previous view'], ['?', 'Keyboard help']].map(([key, label]) => <div key={key}><dt><kbd>{key}</kbd></dt><dd>{label}</dd></div>)}</dl>
           <label className="keyboard-preference"><input type="checkbox" checked={letters} onChange={event => { setLetters(event.target.checked); try { localStorage.setItem('top-scores.keyboard-letters', event.target.checked ? 'on' : 'off'); } catch { /* Keep the session choice. */ } }} />Single-letter shortcuts</label>
           <p className="keyboard-description">Shortcuts pause while typing. Tab navigation always works. Details and filters apply where their controls are available.</p>
         </>}

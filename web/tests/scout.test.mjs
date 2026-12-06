@@ -64,7 +64,7 @@ test("manual swaps preserve the squad, replacements clear obsolete selling price
   assert.equal(t.sell[1], 50);
 });
 test("Scout SSR seeds only the public pitch and omits expired selections", async (t) => {
-  const data = { deadline: "2099-08-10T11:00:00Z", standard: { ids: [1] }, players: [{ id: 1 }, { id: 2 }] };
+  const data = { deadline: "2099-08-10T11:00:00Z", weeks: [15], standard: { ids: [1] }, players: [{ id: 1, details: [] }, { id: 2, details: [{ gw: 15, forecast: true }] }] };
   t.mock.method(globalThis, "fetch", async () => Response.json(data));
   let seed;
   const render = () =>
@@ -73,7 +73,11 @@ test("Scout SSR seeds only the public pitch and omits expired selections", async
       return "<main>Scout</main>";
     })('<title></title><div id="root"></div>', "/fpl/scout", "https://example.test");
   assert.equal((await render()).status, 200);
-  assert.deepEqual(seed.scout.players, [{ id: 1 }]);
+  assert.deepEqual(seed.scout.players, [data.players[0]]);
+  assert.equal(seed.scout.hasForecast, true);
+  data.players[1].details[0].gw = 16;
+  await render();
+  assert.equal(seed.scout.hasForecast, false);
   data.deadline = "2001-01-01T00:00:00Z";
   await render();
   assert.equal(seed.scout, undefined);

@@ -109,6 +109,14 @@ test("live involvement requires a confirmed squad place or a performance record"
   assert.deepEqual([...liveMatchPlayers(match, { lineup_status: "predicted", lineups }, stats).keys()], ["10"]);
 });
 
+test("live substitution uses the outgoing BSD identity and preserves added time", () => {
+  const players = liveMatchPlayers({}, null, [{ player_id: 10 }, { player_id: 11 }], [
+    { type: "substitution", player_out_id: "10", player_in_id: 11, minute: 90, added_time: 3 },
+  ]);
+  assert.equal(players.get("10").offMinute, "90+3'");
+  assert.equal(players.get("11").offMinute, undefined);
+});
+
 test("scorer incidents identify the player when a live lineup and stats are missing", () => {
   const match = { away_team: "Chelsea",
     away_goal_scorers: [{ id_player: "14", player: "J. Smith", goal_times: ["5", "10"], own_goal_times: ["33"] }],
@@ -137,6 +145,7 @@ test("live player points and stats use just the current fixture in a double game
   const context = { fixtures: [fixture, { ...fixture, id: 2, kickoff_time: "2026-11-26T14:00:00Z" }],
     teams: [{ id: 1, name: "Arsenal" }, { id: 2, name: "Chelsea" }], gameweek: 12, live: { elements: [live] } };
   const result = currentFixturePlayerStats(match, { minutes_played: 38, goals: 0 }, element, context);
+  assert.equal(result.fpl_fixture_id, 1);
   assert.equal(result.fpl_points, 4);
   assert.equal(result.stats.minutes_played, 38);
   assert.equal(result.stats.goal_assist, 1);
@@ -157,6 +166,7 @@ test("previous FPL appearance skips an unused substitute and an unfinished fixtu
     kickoff_at: f.kickoff_time, score_status: f.id === 3 ? "HT" : "FT" }));
   const history = fixtures.map(f => ({ fixture: f.id, kickoff_time: f.kickoff_time, minutes: f.id === 2 ? 0 : 62, total_points: 0, goals_scored: 0 }));
   const result = previousFantasyAppearance(matches, history, fixtures, teams);
+  assert.equal(result.fpl_fixture_id, 1);
   assert.equal(result.match.match_details_id, "1");
   assert.equal(result.stats.minutes_played, 62);
   assert.equal(result.fpl_points, 0);

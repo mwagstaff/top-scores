@@ -193,7 +193,7 @@ test("double fixtures are separate, blanks score zero, injuries excluded and for
     team_h_difficulty: 2,
     team_a_difficulty: 4,
     team_a: 2,
-    kickoff_time: "2026-12-0" + id + "T12:00:00Z",
+    kickoff_time: "2026-12-0" + (id * 2) + "T12:00:00Z",
     finished: true,
   }));
   const rows = historyRows(
@@ -268,9 +268,13 @@ test("double fixtures are separate, blanks score zero, injuries excluded and for
         event: { home_team: "Arsenal", away_team: "Tottenham Hotspur", event_date: fixtures[0].kickoff_time },
         markets: { match_result: { prob_home: 62 }, expected_goals: { home: 2, away: 0.6 } },
       },
+      {
+        event: { home_team: "Arsenal", away_team: "Tottenham Hotspur", event_date: fixtures[1].kickoff_time },
+        markets: { expected_goals: { home: null, away: null } },
+      },
     ],
   });
-  assert.equal(players[0].details.length, 2);
+  assert.deepEqual(players[0].details.map(f => f.forecast), [true, false]);
   assert.equal(players[0].details[0].win, 0.62);
   assert.equal(players[0].details[0].difficulty, 2);
   assert.ok(players[0].weekly[0].points > 0);

@@ -1,3 +1,5 @@
+import { useEscapeDismiss } from "../escape";
+import { KickoffPill, KickoffNotice, useKickoffState } from "./KickoffStatus";
 import { PlayerLiveMatch } from "./PlayerLiveMatch";
 import { NextGoalCard } from "./NextGoalCard";
 import { buildPlayerNameLookup, matchPlayerNameLookup, type MatchPlayerNameLookup } from '../matchPlayerNames';
@@ -75,6 +77,7 @@ export function MatchCard({
   const [homeLogoMissing, setHomeLogoMissing] = useState(false);
   const [awayLogoMissing, setAwayLogoMissing] = useState(false);
   const [isExpanded, setIsExpanded]           = useState(detailOnly);
+  useEscapeDismiss(isExpanded && !detailOnly, () => setIsExpanded(false));
   const [details, setDetails]                 = useState<MatchDetails | null>(match.matchDetails ?? null);
   const [detailsLoading, setDetailsLoading]   = useState(false);
   const [detailsError, setDetailsError]       = useState<string | null>(null);
@@ -84,9 +87,10 @@ export function MatchCard({
   const [now, setNow] = useState(Date.now);
   const retriedIncompleteDetailsIdRef         = useRef<string | null>(null);
 
+  const state = useKickoffState(match);
   const status        = displayStatus(match);
   const aggregateText = aggregateSummary(match);
-  const isLive        = details?.inProgress === true || isMatchLive(match);
+  const isLive        = (!state && details?.inProgress === true) || isMatchLive(match);
   const isFinished    = ["FT", "AET", "PENS"].includes(details?.scoreStatus || "") || isMatchFinished(match);
   const isAbandoned   = isMatchAbandoned(match);
   const showMatchUpdates = isLive || isFinished || isAbandoned;
@@ -299,7 +303,7 @@ export function MatchCard({
 
       {/* Right status: FT / AET / 45' / 15:00 / P 3-4 */}
       <div className={`mc-right${isLive ? " is-live" : ""}`}>
-        {rightText}
+        {state && state !== "Scheduled" ? <KickoffPill state={state} /> : rightText}
       </div>
 
       {/* Expand chevron (always present to keep grid stable; invisible when not expandable) */}
@@ -340,6 +344,7 @@ export function MatchCard({
         </div>
       )}
 
+      {!detailOnly && <KickoffNotice match={match} summary />}
       {isAbandoned && <div className="match-abandoned-note">Match abandoned</div>}
 
       {/* Expanded match details panel */}
@@ -559,6 +564,7 @@ function TeamBadge({ teamName, teamId, missing, onMissing }: TeamBadgeProps) {
 
 function WhereToWatch({ channels }: { channels: TvChannel[] }) {
   const [otherExpanded, setOtherExpanded] = useState(false);
+  useEscapeDismiss(otherExpanded, () => setOtherExpanded(false));
 
   const { local, other } = useMemo(() => {
     const userCode = userCountryCode();
@@ -1160,20 +1166,20 @@ export function PlayerDetailsDialog({ player, onClose }: { player: MatchLineupPl
     };
   }, [player.idPlayer]);
 
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEscapeDismiss(true, onClose, "dialog");
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+    const trigger = document.activeElement;
+    closeButton.current?.focus();
+    return () => { if (trigger instanceof HTMLElement) trigger.focus(); };
+  }, []);
 
   const display = details ?? null;
 
   return (
     <div className="player-details-overlay" role="presentation" onClick={onClose}>
       <div className="player-details-card" role="dialog" aria-modal="true" aria-label={`${player.name} details`} onClick={(event) => event.stopPropagation()}>
-        <button className="player-details-close" type="button" onClick={onClose} aria-label="Close player details">×</button>
+        <button ref={closeButton} className="player-details-close" type="button" onClick={onClose} aria-label="Close player details">×</button>
 
         <div className="player-details-hero">
           <div className="player-details-copy">

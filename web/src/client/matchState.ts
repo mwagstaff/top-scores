@@ -1,7 +1,24 @@
+import { kickoffState } from "../../server-shared/kickoff.mjs";
 import type { Match } from "./types";
 import { displayTime } from "./timeFormatting";
 
+// An omitted field can come from a partial refresh. An explicit null clears it.
+export function retainKickoffUpdate(next: Match, previous?: Match): Match {
+  if (next.kickoffUpdate !== undefined || !previous?.kickoffUpdate || previous.id !== next.id) return next;
+  const state = kickoffState(next);
+  if ((state !== "Delayed" && state !== "Postponed") || kickoffState(previous) !== state) return next;
+  const revised = Date.parse(previous.kickoffUpdate.revised_kickoff_at || "");
+  const before = Date.parse(previous.kickoffAt || "");
+  const after = Date.parse(next.kickoffAt || "");
+  const same = Number.isFinite(before) && Number.isFinite(after)
+    ? before === after || revised === after
+    : previous.date === next.date && previous.time === next.time;
+  return same ? { ...next, kickoffUpdate: previous.kickoffUpdate } : next;
+}
+
 export function displayStatus(match: Match): string {
+  const state = kickoffState(match);
+  if (state) return state === "Scheduled" ? displayTime(match.time) : state;
   const rawStatus = (match.scoreStatus || "").trim();
   if (rawStatus) {
     const extraTimeMinute = rawStatus.match(/^ET\s+(\d{1,3}(?:\+\d{1,2})?)'?$/i);
@@ -22,6 +39,7 @@ export function displayStatus(match: Match): string {
 }
 
 export function isMatchLive(match: Match): boolean {
+  if (kickoffState(match)) return false;
   const status = (match.scoreStatus || "").trim().toUpperCase();
   if (!status) {
     return false;

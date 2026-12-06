@@ -1172,7 +1172,7 @@ struct APIClient {
                   let details = statesByID[matchDetailsID] else {
                 return match
             }
-            return match.withDetails(details)
+            return match.withDetails(details, partialState: true)
         }
         let durationMs = Int((ProcessInfo.processInfo.systemUptime - startedAt) * 1000)
         if durationMs >= 16 {

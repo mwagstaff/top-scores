@@ -1,10 +1,13 @@
+import { kickoffState } from "../../../server-shared/kickoff.mjs";
+import { KickoffPill, KickoffNotice, useKickoffState, visibleUpdate } from "./KickoffStatus";
 import "../styles.css";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { cachedMatch, loadDay } from "../dayStore";
 import { normalizeMatch, normalizeMatchDetails } from "../api";
-import { browserTimeZone, competitionPath, dateLabel, displayTime, ukChannels, validDate } from "../football";
+import { browserTimeZone, competitionPath, dateLabel, displayTime, localDate, ukChannels, validDate } from "../football";
 import {
+  retainKickoffUpdate,
   aggregateSummary,
   displayStatus,
   isMatchLive,
@@ -92,21 +95,33 @@ export default function MatchPage() {
         // Detail responses can omit the API rating supplied by fixture lists.
         next.watchabilityIndex ??= cachedMatch(id)?.watchabilityIndex
           ?? seedMatch?.watchabilityIndex ?? location.state?.match?.watchabilityIndex;
-        setMatch(next);
+        setMatch(previous => retainKickoffUpdate(next, previous));
         setError("");
         interval = isMatchLive(next) ? 10_000 : 60_000;
         if (next.matchDetails?.matchContext?.refresh_after_seconds) {
           interval = Math.min(interval, next.matchDetails.matchContext.refresh_after_seconds * 1000);
         }
-        if (!next.watchabilityIndex && validDate(next.date) && ukChannels(next.tvChannels).length && !isMatchFinished(next) && !isMatchAbandoned(next)) {
+        const state = kickoffState(next);
+        const needsReport = next.kickoffUpdate === undefined && (state === "Postponed" ||
+          (state === "Delayed" && (next.date === localDate() || next.scoreStatus?.toUpperCase() === "DELAYED")));
+        const needsRating = !next.watchabilityIndex && ukChannels(next.tvChannels).length && !isMatchFinished(next) && !isMatchAbandoned(next);
+        if (validDate(next.date) && (needsReport || needsRating)) {
           try {
             let day = await loadDay(next.date);
             while (!controller.signal.aborted && !day.matches.some(candidate => candidate.id === id) && day.hasMore) {
               day = await loadDay(next.date, false, true, day.page + 1);
             }
-            const rating = day.matches.find(candidate => candidate.id === id)?.watchabilityIndex;
-            if (!controller.signal.aborted && rating) setMatch({ ...next, watchabilityIndex: rating });
-          } catch { /* Keep the available details if the fixture rating cannot load. */ }
+            const fixture = day.matches.find(candidate => candidate.id === id);
+            if (!controller.signal.aborted && fixture) setMatch(current => {
+              if (!current || current.id !== id) return current;
+              const merged = needsReport ? retainKickoffUpdate(next, fixture) : next;
+              return {
+                ...current,
+                kickoffUpdate: merged.kickoffUpdate ?? current.kickoffUpdate,
+                watchabilityIndex: current.watchabilityIndex ?? fixture.watchabilityIndex,
+              };
+            });
+          } catch { /* Keep the available details if the fixture list cannot load. */ }
         }
       } catch (error) {
         if (!controller.signal.aborted)
@@ -136,6 +151,7 @@ export default function MatchPage() {
       window.removeEventListener("online", activate);
     };
   }, [id, retry]);
+  const state = useKickoffState(match);
   if (!match)
     return (
       <section className="football-empty">
@@ -151,6 +167,7 @@ export default function MatchPage() {
     );
   const channels = ukChannels(match.tvChannels);
   const live = isMatchLive(match);
+  const revised = visibleUpdate(match)?.revised_kickoff_at;
   return (
     <article className="match-page">
       <PageMeta
@@ -185,11 +202,11 @@ export default function MatchPage() {
               <strong>
                 {typeof match.homeScore === "number"
                   ? `${match.homeScore} – ${match.awayScore ?? "–"}`
-                  : displayTime(match.time)}
+                  : revised ? new Date(revised).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", timeZone: typeof window === "undefined" ? "Europe/London" : browserTimeZone() }) : displayTime(match.time)}
               </strong>
               <span className={live ? "is-live" : ""}>
                 {live && <span className="live-dot" />}
-                {typeof match.homeScore === "number" || match.scoreStatus
+                {state ? (state === "Scheduled" ? "KICK-OFF" : <KickoffPill state={state} full />) : typeof match.homeScore === "number" || match.scoreStatus
                   ? displayStatus(match)
                   : "KICK-OFF"}
               </span>
@@ -203,10 +220,12 @@ export default function MatchPage() {
               <h2><Link to={teamPath(match.awayTeam, match.awayTeamId, match.league)}>{match.awayTeam}</Link></h2>
             </div>
           </div>
+          <KickoffNotice match={match} />
           {(live || isMatchFinished(match) || isMatchAbandoned(match)) && (
             <CompactMatchEvents details={match.matchDetails} homeTeam={match.homeTeam} awayTeam={match.awayTeam} className="hero-goal-summary" />
           )}
           <p className="hero-match-date">
+            {revised && Date.parse(revised) !== Date.parse(match.kickoffAt || "") && `Originally scheduled · ${displayTime(match.time)} · `}
             {validDate(match.date) ? dateLabel(match.date) : match.date}
             {match.penaltyResult
               ? ` · ${match.penaltyResult}`

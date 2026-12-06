@@ -1,3 +1,4 @@
+import { normalizeKickoffUpdate } from "../../server-shared/kickoff.mjs";
 import { normalizeNextGoal } from "./nextGoal";
 import { normalizeMomentum } from "./momentum";
 import { normalizeMatchStats } from "./matchStats";
@@ -458,6 +459,8 @@ export function normalizeMatch(raw: Record<string, unknown>): Match {
     aggregateAwayScore: optionalNumber(raw.aggregate_away_score),
     firstLegHomeScore: optionalNumber(raw.first_leg_home_score),
     firstLegAwayScore: optionalNumber(raw.first_leg_away_score),
+    kickoffAt: optionalString(raw.kickoff_at),
+    kickoffUpdate: raw.kickoff_update === undefined ? undefined : normalizeKickoffUpdate(raw.kickoff_update),
     scoreStatus: optionalString(raw.score_status),
     penaltyResult: optionalString(raw.penalty_result),
     detailsUrl: optionalString(raw.details_url),

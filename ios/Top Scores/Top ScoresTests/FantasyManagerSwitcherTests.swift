@@ -27,12 +27,32 @@ struct FantasyManagerSwitcherTests {
         #expect(refreshed.map(\.entryID) == ordered.map(\.entryID))
     }
 
+    @Test func scoutMovesWithPointsAfterTiedRivalsAndBeforeUnknownScores() {
+        let entries = [entry(1, name: "You", score: 9, isUser: true),
+                       entry(2, name: "PW", score: 37), entry(3, name: "MW", score: 9),
+                       entry(4, name: "AW", score: 2), entry(5, name: "WA", score: 0),
+                       entry(6, name: "Unknown", score: nil)]
+        for (points, expected) in [(8, 3), (9, 3), (38, 1), (-1, 5)] {
+            #expect(FantasyManagerSwitcher.scoutPredecessor(in: entries, points: points) == expected)
+        }
+    }
+
     @Test func refreshedScoresReorderRivalsAndTiesKeepSavedOrder() {
         let own = entry(1, name: "Own", score: -5, isUser: true)
         let entries = [own, entry(2, name: "Second", score: 10), entry(3, name: "Third", score: 10), entry(4, name: "Fourth", score: -2), entry(5, name: "Unknown", score: nil)]
         #expect(fantasyManagerSwitcherEntries(entries, rivalEntryIDs: [3, 2, 5, 4]).map(\.entryID) == [1, 3, 2, 4, 5])
         let updated = [own, entry(2, name: "Second", score: 15), entries[2], entries[3], entries[4]]
         #expect(fantasyManagerSwitcherEntries(updated, rivalEntryIDs: [3, 2, 5, 4]).map(\.entryID) == [1, 2, 3, 4, 5])
+    }
+
+    @Test func liveBadgeUsesTheSameParticipationAsThePitch() {
+        let active = player(name: "Active", points: 0, live: true)
+        #expect(active.isInPlay(.playing))
+        #expect(active.isInPlay(nil))
+        #expect(!active.isInPlay(.inactive))
+        #expect(!active.isInPlay(.sentOff))
+        #expect(!active.isInPlay(.substitutedOff))
+        #expect(!player(name: "Finished", points: 6, live: false).isInPlay(.playing))
     }
 
     @Test func renderCompactAndAccessibilitySwitcherStates() async throws {
@@ -45,11 +65,13 @@ struct FantasyManagerSwitcherTests {
         for (label, size, selection) in [
             ("own", DynamicTypeSize.large, 1),
             ("rival", DynamicTypeSize.large, 2),
+            ("scout", DynamicTypeSize.large, 1),
             ("accessibility", DynamicTypeSize.accessibility3, 2)
         ] {
             let view = FantasyManagerSwitcher(
                 entries: entries, selectedEntryID: selection, gameweekID: 11,
-                staleEntryIDs: [2], select: { _ in }, addRival: {}
+                staleEntryIDs: [2], liveEntryIDs: [1, 2], scoutLive: true, comparison: label == "own" ? nil : (9, 16),
+                scoutSelected: label == "scout", select: { _ in }, addRival: {}
             )
             .padding(14)
             .frame(width: 375)
@@ -83,8 +105,8 @@ struct FantasyManagerSwitcherTests {
     @Test func renderPlayerCardsAtStandardAndAccessibilitySizes() async throws {
         for (label, typeSize) in [("players", DynamicTypeSize.large), ("players-accessibility", DynamicTypeSize.accessibility3)] {
             let view = HStack(alignment: .top, spacing: 8) {
-                FantasyPlayerCard(player: player(name: "Gabriel", points: 8, live: true), width: 72, detailMode: .opponent, scorePhase: .provisional, pitchExit: .substitutedOff)
-                FantasyPlayerCard(player: player(name: "De Cuyper", points: 6, live: true), width: 72, detailMode: .opponent, scorePhase: .provisional, pitchExit: .sentOff)
+                FantasyPlayerCard(player: player(name: "Gabriel", points: 8, live: true), width: 72, detailMode: .opponent, scorePhase: .provisional, pitchStatus: .substitutedOff)
+                FantasyPlayerCard(player: player(name: "De Cuyper", points: 6, live: true), width: 72, detailMode: .opponent, scorePhase: .provisional, pitchStatus: .sentOff)
                 FantasyPlayerCard(player: player(name: "Haaland", points: 12, live: true, captain: true), width: 72, detailMode: .opponent, scorePhase: .provisional)
                 FantasyPlayerCard(player: player(name: "Manzambi", points: 0, live: false, started: false), width: 72, detailMode: .opponent, scorePhase: .provisional)
             }

@@ -75,7 +75,7 @@ test("UK broadcasts deduplicate aliases without treating overseas channels as UK
 });
 test("live, extra time and settled states remain distinct", () => {
   for (const status of ["45+3", "HT", "ET 105", "LIVE"])
-    assert.equal(isMatchLive(match({ scoreStatus: status })), true);
+    assert.equal(isMatchLive(match({ scoreStatus: status, homeScore: 0, awayScore: 0 })), true);
   for (const status of [
     "FT",
     "AET",
@@ -89,7 +89,7 @@ test("live, extra time and settled states remain distinct", () => {
   assert.equal(isMatchAbandoned(match({ scoreStatus: "ABANDONED", homeScore: 1, awayScore: 0 })), true);
   assert.equal(isMatchFinished(match({ scoreStatus: "ABANDONED", homeScore: 1, awayScore: 0 })), false);
   assert.equal(displayStatus(match({ scoreStatus: "45+3" })), "45+3'");
-  assert.equal(displayStatus(match()), displayTime("20:00"));
+  assert.equal(displayStatus(match({ date: "2099-10-21" })), displayTime("20:00"));
   assert.equal(
     matchPath(match({ matchDetailsId: "601100" })),
     "/matches/601100?date=2026-10-21",
@@ -198,4 +198,24 @@ test("rotating artwork prefers home stadiums, avoids repeats and preserves third
   assert.equal(randomStadium([]), undefined);
   assert.equal(requiresPhotoCredit({ ...a, credit: { author: "Top Scores", attribution: "Top Scores artwork" } }), false);
   assert.equal(requiresPhotoCredit({ ...a, credit: { author: "Photographer", attribution: "Licensed photo" } }), true);
+});
+
+
+test("a bare LIVE flag waits for play and becomes delayed at 15 minutes, never postponed by time alone", t => {
+  const start = Date.parse("2026-12-05T15:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: start + 899999 });
+  const fixture = match({ kickoffAt: new Date(start).toISOString(), time: "15:00", scoreStatus: "LIVE" });
+  assert.equal(displayStatus(fixture), displayTime("15:00"));
+  assert.equal(isMatchLive(fixture), false);
+  t.mock.timers.tick(1);
+  for (const scoreStatus of ["LIVE", "0", null, "NS"]) {
+    assert.equal(displayStatus({ ...fixture, scoreStatus }), "Delayed");
+    assert.equal(isMatchLive({ ...fixture, scoreStatus }), false);
+  }
+  t.mock.timers.tick(3600000);
+  assert.equal(displayStatus(fixture), "Delayed");
+  assert.equal(displayStatus({ ...fixture, scoreStatus: "MATCH POSTPONED." }), "Postponed");
+  assert.equal(isMatchLive({ ...fixture, scoreStatus: "1" }), true);
+  assert.equal(isMatchLive({ ...fixture, homeScore: 0, awayScore: 0 }), true);
+  assert.equal(displayStatus({ ...fixture, scoreStatus: "FT" }), "FT");
 });

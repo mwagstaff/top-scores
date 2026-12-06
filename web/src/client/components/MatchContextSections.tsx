@@ -1,9 +1,11 @@
+import { useEscapeDismiss } from "../escape";
 import { Link } from "react-router-dom";
 import { useState } from "react";
 import type { MatchContext } from "../matchContext";
 
 export function MatchPreview({ context, prematch }: { context?: MatchContext | null; prematch: boolean }) {
   const [expanded, setExpanded] = useState(false);
+  useEscapeDismiss(expanded, () => setExpanded(false));
   if (!prematch || !context?.match_preview) return null;
   const preview = context.match_preview.text;
   const intro = preview.split(/\n\s*\n/)[0];

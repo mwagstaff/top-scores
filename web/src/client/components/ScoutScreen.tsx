@@ -1,6 +1,8 @@
+import { EscapeDetails, useEscapeDismiss } from "../escape";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useInitialSeed } from "../bootstrap";
+import { hasScoutForecast } from "../../../server-shared/scoutCoverage.mjs";
 import { useForecast } from "../scoutCache";
 import type { useFantasyPreferences } from "../fantasySync";
 import { chipName, fetchFantasy, money } from "../fantasyData";
@@ -15,6 +17,7 @@ import {
   signed,
   toggle,
   type History,
+  type ExpertTotals,
   type Manager,
   type Pick,
   type Plan,
@@ -380,12 +383,40 @@ function ScoreBreakdown({ pick }: { pick: Pick }) {
     </>
   );
 }
+function ExpertScores({ totals, weekly }: { totals?: ExpertTotals; weekly?: History["experts"] }) {
+  return (
+    <span className="sc-experts">
+      {(["FFScout", "PL"] as const).map((key) => {
+        const total = totals?.[key], week = weekly?.[key], score = total ?? week;
+        return (
+          <span className="sc-expert" key={key}>
+            <span>
+              <strong>{key === "FFScout" ? "Fantasy Football Scout" : "Premier League Scout"}</strong>
+              {total && <small>{total.weeks} shared {total.weeks === 1 ? "week" : "weeks"}
+                {total.retrospective > 0 && ` · ${total.retrospective} captured after deadline`}</small>}
+              {week?.retrospective && <small>Captured after deadline</small>}
+            </span>
+            {score?.scout != null && score.expert != null ? (
+              <span className="sc-expert-points">
+                <span>Top Scores <b>{score.scout}</b></span>
+                <span>Expert <b>{score.expert}</b></span>
+              </span>
+            ) : <small>{week ? "Awaiting final points" : totals ? "No shared results yet" : "No selection recorded"}</small>}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
 function Performance({
   rows,
+  totals,
   scores,
   open,
 }: {
   rows: History[];
+  totals?: ExpertTotals;
   scores: Record<number, number>;
   open: (r: History) => void;
 }) {
@@ -447,6 +478,13 @@ function Performance({
           </small>
         </>
       )}
+      {totals && rows.length > 0 && (
+        <section className="sc-expert-season">
+          <h3>Expert comparisons</h3>
+          <p>Season totals include only weeks with both teams recorded. We count the starting XI without captain bonuses or substitutions.</p>
+          <ExpertScores totals={totals} />
+        </section>
+      )}
       {rows.map((r) => (
         <button className="sc-history-row" key={r.gw} onClick={() => open(r)}>
           GW{r.gw} · Projected {r.projected.toFixed(1)} ·{" "}
@@ -463,6 +501,7 @@ function Performance({
               (scores[r.gw] != null
                 ? " · You " + scores[r.gw] + " (" + signed(r.score - scores[r.gw]) + ")"
                 : "")}
+          {r.experts && <span className="sc-expert-week"><strong>Starting XI</strong><ExpertScores weekly={r.experts} /></span>}
         </button>
       ))}
     </section>
@@ -492,7 +531,7 @@ export default function ScoutScreen({
       archive ? base + "/history/" + archive.gw + "?season=" + archive.season : null,
       refresh,
     );
-  const past = useRead<{ rows: History[] }>(history || archive ? base + "/history" : null, refresh);
+  const past = useRead<{ rows: History[]; expertTotals?: ExpertTotals }>(history || archive ? base + "/history" : null, refresh);
   const personal = useRead<Manager>(manager ? base + "/manager/" + manager : null, refresh);
   const share = useRead<Share>(
     sync.connected ? "/api/fpl-sync/scout" : null,
@@ -528,7 +567,12 @@ export default function ScoutScreen({
       showHistory(false);
     }
   }, [active]);
+  useEscapeDismiss(active && (history || !!archive), () => {
+    showHistory(!!archive);
+    viewArchive(undefined);
+  });
   const data = archive ? old.data : latest.data;
+  const waiting = latest.data && !(latest.data.hasForecast ?? hasScoutForecast(latest.data));
   const shared =
     expires > Date.now() && share.data?.manager === manager && share.data?.gw === latest.data?.weeks[0]
       ? share.data?.team
@@ -544,7 +588,8 @@ export default function ScoutScreen({
               <h1>Scout{data ? " · Gameweek " + data.weeks[0] : ""}</h1>
               {data && (
                 <p>
-                  {archive ? "Locked" : "Deadline"} {date(data.deadline)} UK · Updated {date(data.updated)}
+                  {archive ? "Locked" : "Deadline"} {date(data.deadline)} UK
+                  {(archive || !waiting) && ` · Updated ${date(data.updated)}`}
                 </p>
               )}
             </div>
@@ -563,6 +608,7 @@ export default function ScoutScreen({
           {(history || archive) && (
             <Performance
               rows={past.data?.rows || []}
+              totals={past.data?.expertTotals}
               scores={personal.data?.scores || {}}
               open={(r) => {
                 showHistory(false);
@@ -579,6 +625,20 @@ export default function ScoutScreen({
         {latest.error && <p role="alert">{latest.error}</p>}
         {latest.data && Date.parse(latest.data.deadline) <= Date.now() ? (
           <p>Deadline passed. Waiting for the next gameweek.</p>
+        ) : latest.data && waiting ? (
+          active && !history && !archive && (
+            <section className="fpl-update sc-waiting">
+              <div className="sc-stands" aria-hidden="true">
+                <img src="/scout-stands.webp" width="1056" height="704" alt="" />
+              </div>
+              <div role="status">
+                <h2>The Scout is in the stands</h2>
+                <p>Our Scout is watching this week’s matches and taking notes.<br />
+                  Check back closer to Gameweek {latest.data.weeks[0]} for the latest picks.</p>
+              </div>
+              <Link to="/fpl">Back to FPL</Link>
+            </section>
+          )
         ) : latest.data ? (
           <Board
             key={[manager, latest.data.season, latest.data.weeks[0], !!shared].join("-")}
@@ -720,6 +780,7 @@ function Board({
   const [params, navigate] = useSearchParams();
   const section = archive ? undefined : sections.find(([id]) => id === params.get("view"));
   const page = section?.[0];
+  useEscapeDismiss(active && !!page, () => navigate({}), "section");
   const top = useRef<HTMLDivElement>(null);
   const previousPage = useRef(page);
   useEffect(() => {
@@ -789,7 +850,7 @@ function Board({
             {data.result && "Scoring captain · " + name(data.result.captain)}
           </p>
           {data.result && (
-            <details>
+            <EscapeDetails>
               <summary>Prediction accuracy</summary>
               {data.players
                 .filter((p) => pick.ids.includes(p.id))
@@ -798,7 +859,7 @@ function Board({
                     {p.full} · {p.weekly[0].points.toFixed(1)} projected · {data.result!.actual[p.id]} actual
                   </p>
                 ))}
-            </details>
+            </EscapeDetails>
           )}
         </>
       )}
@@ -957,7 +1018,7 @@ function Board({
                 {team ? "Edit planning inputs" : "Enter squad"}
               </button>
               {manual && <button onClick={() => edit(undefined)}>Discard edits</button>}
-              <Link to="/fpl/settings">Team settings</Link>
+              <Link to="/fpl/settings" state={{ fromFpl: true }}>Team settings</Link>
             </div>
             {share?.device && (
               <small>

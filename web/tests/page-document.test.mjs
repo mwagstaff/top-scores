@@ -169,3 +169,18 @@ test("FPL team settings has a bookmarkable public page with its own heading and 
   assert.match(html, /<title>FPL team settings · Top Scores<\/title>/);
   assert.ok(html.includes('rel="canonical" href="https://football.test/fpl/settings"'));
 });
+
+test("server HTML attributes the revised time separately and escapes the report", async t => {
+  const update = {
+    reason: "Delay <b>reported</b>", source: "Reporter", url: "https://example.org/report",
+    published_at: "2026-12-05T12:54:00Z", revised_kickoff_at: "2026-12-05T16:35:00Z",
+    time_source: { source: "Club", url: "https://example.org/club", published_at: "2026-12-05T15:45:00Z" },
+  };
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ...fixture, score_status: "DELAYED", kickoff_update: update }));
+  const render = createPageRenderer("https://example.test/api");
+  const { html } = await render(template, "/matches/42", "https://football.test");
+  assert.match(html, /Revised kick-off .*16:35 UK/);
+  assert.match(html, /Delay &lt;b&gt;reported&lt;\/b&gt;/);
+  assert.match(html, /href="https:\/\/example.org\/report"/);
+  assert.match(html, /href="https:\/\/example.org\/club"/);
+});

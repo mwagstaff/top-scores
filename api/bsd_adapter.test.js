@@ -110,6 +110,8 @@ test("mapBsdStatus: future scoreless started event remains upcoming", () => {
 });
 
 test("mapBsdStatus: abandoned play stays visible, pre-kickoff postponements stay hidden", () => {
+  assert.equal(mapBsdStatus({ status: "delayed" }), "DELAYED");
+  assert.equal(mapBsdStatus({ status: "delayed", current_minute: 1 }), "1");
   assert.equal(mapBsdStatus({ status: "postponed" }), "POSTPONED");
   assert.equal(mapBsdStatus({ status: "abandoned" }), "POSTPONED");
   assert.equal(mapBsdStatus({ status: "interrupted" }), "POSTPONED");

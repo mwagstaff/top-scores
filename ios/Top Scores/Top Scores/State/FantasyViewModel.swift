@@ -174,6 +174,30 @@ final class FantasyViewModel: ObservableObject {
     private var leagueRefreshTask: Task<Void, Never>?
     private var assistantManagerPrewarmTask: Task<Void, Never>?
     private var detailedExpectedPointsTask: Task<Void, Never>?
+    @Published private(set) var pitchRevision = 0
+    private var lockedScoutPicks: [String: FantasyPicksResponse] = [:]
+
+    func scoutPitch(base: String, week: Int) async throws -> FantasySquadDisplayData? {
+        guard let snapshot = [currentSquadSnapshot, previousSquadSnapshot].compactMap({ $0 }).first(where: { $0.gameweek.id == week }),
+              let bootstrap = currentSquadBootstrap, let deadline = snapshot.gameweek.deadlineTime else { return nil }
+        let fixtures = currentSquadSeasonFixtures
+        let key = base + "|" + deadline
+        let picks: FantasyPicksResponse
+        if let cached = lockedScoutPicks[key] {
+            picks = cached
+        } else {
+            let selection: ScoutPitchSelection? = try await ScoutAPI.fetch(base, "/pitch/\(week)")
+            guard let locked = selection?.picks(for: snapshot.gameweek) else { return nil }
+            lockedScoutPicks[key] = locked
+            picks = locked
+        }
+        try Task.checkCancellation()
+        return await buildSquadDisplayData(
+            gameweek: snapshot.gameweek, picksResponse: picks, liveResponse: snapshot.liveResponse,
+            fixtures: snapshot.fixtures, seasonFixtures: fixtures, bootstrap: bootstrap, calculateWithoutEntry: true
+        )
+    }
+
     private var currentSquadSnapshot: FantasySquadSnapshot?
     private var previousSquadSnapshot: FantasySquadSnapshot?
     private var currentSquadBootstrap: FantasyBootstrapLookup?
@@ -631,6 +655,7 @@ final class FantasyViewModel: ObservableObject {
                 gameweekDataChecked: refreshedGameweek.dataChecked == true
             )
             data = refreshedData
+            pitchRevision += 1
             if !configuredRivals.isEmpty, rivalRefreshTask == nil {
                 let rivalSnapshot = (FantasyTeamGameweekResolver.isLiveScoringGameweek(refreshedGameweek)
                     || refreshedGameweek.dataChecked == true) ? refreshedSnapshot : previousSquadSnapshot
@@ -1324,6 +1349,7 @@ final class FantasyViewModel: ObservableObject {
                 previousSnapshot = nil
             }
             previousSquadSnapshot = previousSnapshot
+            pitchRevision += 1
 
             let normalizedRivals = deduplicatedRivals(
                 rivalManagers: rivalManagers,
@@ -2340,7 +2366,8 @@ final class FantasyViewModel: ObservableObject {
         liveResponse: FantasyEventLiveResponse,
         fixtures: [FantasyFixture],
         seasonFixtures: [FantasyFixture],
-        bootstrap: FantasyBootstrapLookup
+        bootstrap: FantasyBootstrapLookup,
+        calculateWithoutEntry: Bool = false
     ) async -> FantasySquadDisplayData {
         let gameweekCopy = gameweek
         let picksResponseCopy = picksResponse
@@ -2357,7 +2384,8 @@ final class FantasyViewModel: ObservableObject {
                 liveResponse: liveResponseCopy,
                 fixtures: fixturesCopy,
                 seasonFixtures: seasonFixturesCopy,
-                bootstrap: bootstrapCopy
+                bootstrap: bootstrapCopy,
+                calculateWithoutEntry: calculateWithoutEntry
             )
         }.value
     }

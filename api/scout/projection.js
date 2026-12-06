@@ -153,7 +153,7 @@ function context({ teams, fixtures, events, predictions, lineups, matchTeam, now
         win: win == null ? null : win / 100,
         goals: goals(own, other, home, side),
         against: goals(other, own, !home, oppSide),
-        forecast: !!markets?.expected_goals,
+        forecast: Number.isFinite(markets?.expected_goals?.[side]),
         lineup: lineup?.lineups?.[side],
         confirmed: lineup?.lineup_status === "confirmed",
       };
@@ -164,7 +164,21 @@ function context({ teams, fixtures, events, predictions, lineups, matchTeam, now
   return byTeam;
 }
 
-function project(input) {
+// Offline experiments override one assumption at a time. Published forecasts use these defaults.
+function project(
+  input,
+  {
+    window = 5,
+    underlyingWeight = 0.25,
+    decay = false,
+    recentPrior = 4,
+    realisedWeight = 0.12,
+    bonusScale = 1,
+    defenceScale = 1,
+    dcScale = 1,
+    congestion = 1,
+  } = {},
+) {
   const { bootstrap, fixtures, history, weeks, nameScore, legacy = {} } = input;
   const teams = new Map(bootstrap.teams.map((t) => [t.id, t.short_name]));
   const schedule = context({
@@ -199,9 +213,9 @@ function project(input) {
         rows = (history[e.id] || [])
           .slice()
           .sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
-          .slice(0, 5);
-      const weight = (i) => 5 - i,
-        weights = (sum(rows, () => 1) * (11 - rows.length)) / 2;
+          .slice(0, window);
+      const weight = (i) => (decay ? window * 0.7 ** i : window - i),
+        weights = rows.reduce((n, _, i) => n + weight(i), 0);
       const recent = (k) => rows.reduce((s, r, i) => s + num(r[k]) * weight(i), 0);
       const minutes = num(e.minutes),
         sample = minutes / (minutes + 270),
@@ -211,7 +225,8 @@ function project(input) {
         const short = (90 * recent(k) + 540 * long) / (recentMins + 540);
         const underlying =
           e[expected] == null ? long : (90 * num(e[expected]) + 270 * prior) / (minutes + 270);
-        return 0.35 * long + 0.3 * short + 0.25 * underlying + 0.1 * prior;
+        const base = 0.35 * long + 0.3 * short + 0.25 * underlying + 0.1 * prior;
+        return base + (underlyingWeight - 0.25) * (underlying - long);
       };
       const goals = rate("goals_scored", "expected_goals", [0, 0, 0.055, 0.18, 0.33][pos]);
       const assists = rate("assists", "expected_assists", [0, 0.005, 0.08, 0.16, 0.13][pos]);
@@ -240,8 +255,8 @@ function project(input) {
           points = 0;
         const matches = (schedule.get(e.team) || []).filter((f) => f.gw === gw);
         for (const f of matches) {
-          let play = (played + 4 * clamp(startRate + 0.16)) / (weights + 4);
-          let long = (sixty + 4 * startRate) / (weights + 4);
+          let play = (played + recentPrior * clamp(startRate + 0.16)) / (weights + recentPrior);
+          let long = (sixty + recentPrior * startRate) / (weights + recentPrior);
           let roleHint = "";
           if (f.roles.has(e.id)) {
             const starting = f.roles.get(e.id),
@@ -273,8 +288,8 @@ function project(input) {
               : index && e.status === "s"
                 ? Math.max(chance, 0.65)
                 : chance;
-          play *= fitness * (rest ? 0.95 : 1);
-          long = Math.min(play, long * fitness * (rest ? 0.91 : 1));
+          play *= fitness * (rest ? 0.95 * congestion : 1);
+          long = Math.min(play, long * fitness * (rest ? 0.91 * congestion : 1));
           const mins = 84 * long + 24 * (play - long),
             share = mins / 90;
           const cs = Math.exp(-f.against);
@@ -310,12 +325,14 @@ function project(input) {
           const bps = rate("bps", "bps", 12);
           const bonus = 0.9 * rate("bonus", "bonus", 0.22) + 0.1 * clamp((bps - 10) / 24, 0, 1.5);
           const appearance = play + long,
-            defence = long * cs * [0, 4, 4, 1, 0][pos] + share * (saves + dc - conceded);
-          const model = appearance + defence + share * (attack + bonus - deductions);
+            defence =
+              defenceScale * long * cs * [0, 4, 4, 1, 0][pos] +
+              share * (saves + dcScale * dc - conceded);
+          const model = appearance + defence + share * (attack + bonusScale * bonus - deductions);
           // A modest blend with realised returns picks up effects the component
           // model misses. Scale by expected minutes and shrink small samples.
           const realised = rate("total_points", "total_points", 3) * share;
-          const estimate = model + 0.12 * sample * (realised - model);
+          const estimate = model + realisedWeight * sample * (realised - model);
           const official = Number(
             index === 0
               ? bootstrap.events.find((w) => w.id === gw)?.is_current

@@ -1,3 +1,5 @@
+import { useEscapeDismiss } from "../escape";
+import { KickoffPill, KickoffNotice, useKickoffState } from "./KickoffStatus";
 import { memo, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { clearMatchDetailsCache, fetchMatchDetails } from "../api";
@@ -48,6 +50,10 @@ export function TeamCrest({
   );
 }
 
+export function liveClockClass(match: Match) {
+  return displayStatus(match) === "HT" ? "fixture-state live-clock" : "fixture-state live-clock live-pulse-border";
+}
+
 export const FixtureRow = memo(function FixtureRow({
   match,
   showBroadcast = true,
@@ -65,6 +71,7 @@ export const FixtureRow = memo(function FixtureRow({
   highlighted?: boolean;
   linkToMatch?: boolean;
 }) {
+  const state = useKickoffState(match);
   const live = isMatchLive(match);
   const abandoned = isMatchAbandoned(match);
   const broadcastVisible = showBroadcast && !isMatchFinished(match) && !abandoned;
@@ -132,9 +139,9 @@ export const FixtureRow = memo(function FixtureRow({
         <strong className="fixture-score">
           {scored ? match.homeScore : ""}
         </strong>
-        <span className={live ? "fixture-state live-clock" : "fixture-state"}>
+        <span className={live ? liveClockClass(match) : "fixture-state"}>
           {live && <span className="live-dot" />}
-          <span>{abandoned ? "ABD" : displayStatus(match)}</span>
+          {state && state !== "Scheduled" ? <KickoffPill state={state} /> : <span>{abandoned ? "ABD" : displayStatus(match)}</span>}
         </span>
         <strong className="fixture-score">
           {scored ? match.awayScore : ""}
@@ -147,6 +154,7 @@ export const FixtureRow = memo(function FixtureRow({
         </Link>
         <TeamCrest name={match.awayTeam} shortName={match.awayShortName} />
       </div>
+      <KickoffNotice match={match} summary />
       {compactTV ? (
         channels.length > 0 && <FixtureTVSummary match={match} channels={channels} />
       ) : <BroadcastChannels channels={channels} matchLabel={`${match.homeTeam} v ${match.awayTeam}`} />}
@@ -177,14 +185,7 @@ function FixtureTVSummary({ match, channels }: { match: Match; channels: TvChann
     const above = bounds.top >= 256 || bounds.top > below;
     setPopover({ kind, above, maxHeight: Math.max(80, Math.min(240, (above ? bounds.top : below) - 16)) });
   };
-  useEffect(() => {
-    if (!popover) return;
-    const dismiss = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setPopover(null);
-    };
-    document.addEventListener("keydown", dismiss);
-    return () => document.removeEventListener("keydown", dismiss);
-  }, [Boolean(popover)]);
+  useEscapeDismiss(!!popover, () => setPopover(null), "popover");
   const matchLabel = `${match.homeTeam} v ${match.awayTeam}`;
   return <div ref={anchor} className={`fixture-tv-summary${popover ? " has-popover" : ""}`}>
     {(["channels", ...(match.watchabilityIndex ? ["rating"] : [])] as ("channels" | "rating")[]).map(kind => (
@@ -219,6 +220,7 @@ export function BroadcastChannels({ channels, matchLabel }: { channels: TvChanne
   const [channelsOpen, setChannelsOpen] = useState(false);
   const [channelsRevealed, setChannelsRevealed] = useState(false);
   const channelsId = useId();
+  useEscapeDismiss(channelsOpen, () => setChannelsOpen(false));
   return channels.length > 0 ? (
   <div className="fixture-tv-logos">
     {channels.length > 1 ? (

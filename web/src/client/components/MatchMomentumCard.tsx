@@ -1,3 +1,4 @@
+import { useEscapeDismiss } from "../escape";
 import { useEffect, useRef, useState } from "react";
 import { annotationLanes, momentumPath, momentumSymbol, momentumColors, type MatchMomentum, type MomentumAnnotation } from "../momentum";
 import { useTeamColorCatalog } from "../teamColors";
@@ -10,6 +11,10 @@ export function MatchMomentumCard({ momentum, homeTeam, awayTeam, isLive, embedd
   const plot = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(280);
   const [selected, setSelected] = useState<string | null>(null);
+  useEscapeDismiss(selected !== null && momentum.annotations.some(item => item.id === selected), () => {
+    plot.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+    setSelected(null);
+  }, "popover");
   useEffect(() => {
     if (!plot.current) return;
     const observer = new ResizeObserver(entries => setWidth(entries[0].contentRect.width));
@@ -28,8 +33,7 @@ export function MatchMomentumCard({ momentum, homeTeam, awayTeam, isLive, embedd
       {markers.map(({ annotation: a, x, lane }) => <button key={a.id} type="button"
         className={`momentum-marker momentum-marker-${a.kind}`} style={{ left: x, top: lane * 44 }}
         aria-label={description(a)} aria-pressed={a.id === selected} title={description(a)}
-        onClick={() => setSelected(a.id === selected ? null : a.id)}
-        onKeyDown={e => { if (e.key === "Escape") setSelected(null); }}>
+        onClick={() => setSelected(a.id === selected ? null : a.id)}>
         <span aria-hidden="true">{momentumSymbol(a.kind)}</span>
       </button>)}
     </div>;

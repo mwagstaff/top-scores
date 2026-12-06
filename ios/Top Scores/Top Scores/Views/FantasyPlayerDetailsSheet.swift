@@ -4,7 +4,7 @@ import UIKit
 struct FantasyPlayerDetailsSheet: View {
     private enum DetailsTab: String, CaseIterable, Identifiable {
         case overview = "Overview"
-        case history = "History"
+        case history = "Matches"
         case stats = "Stats"
         case comparison = "Comparison"
 
@@ -45,6 +45,12 @@ struct FantasyPlayerDetailsSheet: View {
     @State private var recommendationDetailsByElementID: [Int: FantasyPlayerDetailsData] = [:]
     @State private var loadingRecommendationDetailElementIDs: Set<Int> = []
     @State private var recommendationDetailErrorsByElementID: [Int: String] = [:]
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var liveMatch: PlayerLiveMatch?
+    @State private var showingFixtures = false
+    @State private var showEarlier = false
+    @State private var expandedMatch: String?
+    @State private var scrollTarget: String?
     @State private var selectedTab: DetailsTab = .overview
     @State private var recommendationRoute: RecommendationRoute?
     @State private var comparisonElementIDs: [Int] = []
@@ -68,30 +74,36 @@ struct FantasyPlayerDetailsSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let details {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            PlayerLiveMatchHeader(playerID: canLoadLiveDetails ? String(selection.player.elementID) : nil,
-                                apiBaseURL: apiBaseURL, fantasy: true) {
-                                premiumPlayerHeader(details)
+                } else if let stored = details {
+                    let details = stored.including(liveMatch)
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 16) {
+                                PlayerLiveMatchHeader(playerID: canLoadLiveDetails ? String(selection.player.elementID) : nil,
+                                    apiBaseURL: apiBaseURL, fantasy: true, onUpdate: { liveMatch = $0 }) {
+                                    premiumPlayerHeader(details)
+                                }
+                                .id(selection.id)
+                                if details.hasStatusUpdateContent {
+                                    availabilitySection(details)
+                                }
+                                matchSummary(details)
+                                rivalPicksSection
+                                expectedPointsSummary(details)
+                                detailsTabBar
+                                selectedTabContent(details)
+                                transferRecommendationsButton
+                                ictIndexFootnote
                             }
-                            .id(selection.id)
-                            if details.hasStatusUpdateContent {
-                                availabilitySection(details)
-                            }
-                            rivalPicksSection
-                            expectedPointsSummary(details)
-                            fixturesSection(details)
-                            detailsTabBar
-                            selectedTabContent(details)
-                            transferRecommendationsButton
-                            ictIndexFootnote
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
-                    }
-                    .refreshable {
-                        await loadDetails()
+                        .refreshable { await loadDetails() }
+                        .onChange(of: scrollTarget) { _, target in
+                            guard let target else { return }
+                            proxy.scrollTo(target, anchor: .center)
+                            scrollTarget = nil
+                        }
                     }
                 } else {
                     unavailableState
@@ -103,7 +115,12 @@ struct FantasyPlayerDetailsSheet: View {
                 transferRecommendationsScreen(selectionMode: route == .comparison)
             }
         }
+        .preferredColorScheme(.dark)
         .task(id: selection.id) {
+            liveMatch = nil
+            expandedMatch = nil
+            showingFixtures = false
+            showEarlier = false
             selectedTab = .overview
             await loadDetails()
         }
@@ -169,7 +186,7 @@ struct FantasyPlayerDetailsSheet: View {
     }
 
     private func premiumPlayerHeader(_ details: FantasyPlayerDetailsData) -> some View {
-        let firstFixture = details.upcomingFixtures.first(where: { !$0.isBlank })
+        let firstFixture = details.upcomingFixtures.first(where: { !$0.isBlank && $0.gameweek > 0 })
 
         return ZStack(alignment: .bottomLeading) {
             LinearGradient(
@@ -222,7 +239,9 @@ struct FantasyPlayerDetailsSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if let difficulty = firstFixture?.difficulty {
+            if let points = liveMatch?.livePoints {
+                PlayerMatchPointsBadge(points: points).padding(12)
+            } else if liveMatch?.match?.isFinished != false, let difficulty = firstFixture?.difficulty {
                 VStack(spacing: 4) {
                     Text("\(difficulty)")
                         .font(.title3.monospacedDigit().weight(.heavy))
@@ -278,7 +297,7 @@ struct FantasyPlayerDetailsSheet: View {
     }
 
     private func expectedPointsSummary(_ details: FantasyPlayerDetailsData) -> some View {
-        let firstFixture = details.upcomingFixtures.first(where: { !$0.isBlank })
+        let firstFixture = details.upcomingFixtures.first(where: { !$0.isBlank && $0.gameweek > 0 })
         let fixtureIndex = firstFixture.flatMap { details.upcomingFixtures.firstIndex(of: $0) } ?? 0
         let expectedPoints = firstFixture.map {
             FantasyExpectedPointsEstimator.estimate(details: details, fixture: $0, fixtureIndex: fixtureIndex)
@@ -460,8 +479,6 @@ struct FantasyPlayerDetailsSheet: View {
                 ownershipPanel(details)
                     .frame(width: 132)
             }
-
-            recentMatchesSection(details)
         }
     }
 
@@ -533,59 +550,6 @@ struct FantasyPlayerDetailsSheet: View {
         )
     }
 
-    private func recentMatchesSection(_ details: FantasyPlayerDetailsData) -> some View {
-        sectionContainer(
-            title: "Recent matches",
-            accentColor: FootballSectionAccent.action
-        ) {
-            if hasPlayedMatches(details) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(details.historyRows.prefix(5)) { row in
-                            VStack(alignment: .leading, spacing: 9) {
-                                HStack {
-                                    Text("GW \(row.gameweek)")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    Text("\(row.points) pts")
-                                        .font(.caption2.monospacedDigit().weight(.bold))
-                                        .foregroundStyle(pointsHeatmapColor(row.points))
-                                }
-                                Text("\(teamAbbreviation(row.opponentTeamName)) (\(row.wasHome ? "H" : "A"))")
-                                    .font(.subheadline.weight(.semibold))
-                                HStack(spacing: 14) {
-                                    matchMetric("Min", "\(row.minutes)")
-                                    matchMetric("G", "\(row.goalsScored)")
-                                    matchMetric("A", "\(row.assists)")
-                                }
-                            }
-                            .padding(12)
-                            .frame(width: 154, alignment: .leading)
-                            .footballTintedSurface(
-                                accentColor: pointsHeatmapColor(row.points),
-                                cornerRadius: 14,
-                                accentOpacity: 0.18
-                            )
-                        }
-                    }
-                }
-            } else {
-                matchHistoryEmptyState
-            }
-        }
-    }
-
-    private func matchMetric(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(value)
-                .font(.headline.monospacedDigit())
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-    }
-
     private func hasPlayedMatches(_ details: FantasyPlayerDetailsData) -> Bool {
         details.historyRows.contains { $0.minutes > 0 }
     }
@@ -600,13 +564,22 @@ struct FantasyPlayerDetailsSheet: View {
 
     private func historyTab(_ details: FantasyPlayerDetailsData) -> some View {
         VStack(spacing: 14) {
-            historySection(details)
-            pointsTimeline(details)
+            Picker("Matches", selection: $showingFixtures) {
+                Text("History").tag(false)
+                Text("Fixtures").tag(true)
+            }
+            .pickerStyle(.segmented)
+            if showingFixtures {
+                fixturesSection(details)
+            } else {
+                historySection(details)
+                pointsTimeline(details)
+            }
         }
     }
 
     private func pointsTimeline(_ details: FantasyPlayerDetailsData) -> some View {
-        let rows = Array(details.historyRows.reversed())
+        let rows = Array(details.historyRows.prefix(10).reversed())
         let maximum = max(rows.map(\.points).max() ?? 1, 1)
 
         return sectionContainer(
@@ -861,7 +834,7 @@ struct FantasyPlayerDetailsSheet: View {
     }
 
     private func comparisonExpectedPoints(_ details: FantasyPlayerDetailsData) -> String {
-        guard let fixture = details.upcomingFixtures.first(where: { !$0.isBlank }) else { return "—" }
+        guard let fixture = details.upcomingFixtures.first(where: { !$0.isBlank && $0.gameweek > 0 }) else { return "—" }
         let index = details.upcomingFixtures.firstIndex(of: fixture) ?? 0
         let value = FantasyExpectedPointsEstimator.estimate(details: details, fixture: fixture, fixtureIndex: index)
         return fantasyExpectedPointsText(value) + " xP"
@@ -1334,8 +1307,8 @@ struct FantasyPlayerDetailsSheet: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                ForEach(Array(details.upcomingFixtures.prefix(5).enumerated()), id: \.element.id) { index, fixture in
-                    let expectedPoints = fixture.isBlank
+                ForEach(Array(details.upcomingFixtures.enumerated()), id: \.element.id) { index, fixture in
+                    let expectedPoints = fixture.isBlank || fixture.gameweek == 0
                         ? nil
                         : FantasyExpectedPointsEstimator.estimate(
                             details: details,
@@ -1344,7 +1317,7 @@ struct FantasyPlayerDetailsSheet: View {
                         )
 
                     HStack(spacing: 8) {
-                        Text("\(fixture.gameweek)")
+                        Text(fixture.gameweek > 0 ? String(fixture.gameweek) : "TBC")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .frame(width: gameweekWidth, alignment: .leading)
@@ -1377,6 +1350,12 @@ struct FantasyPlayerDetailsSheet: View {
                         .frame(width: xpWidth, alignment: .trailing)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 6)
+                    .background(expandedMatch == fixture.id ? Color.blue.opacity(0.22) : .clear,
+                                in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("fpl-match-" + fixture.id)
+                    .id("detail-" + fixture.id)
                 }
             }
         }
@@ -1389,110 +1368,197 @@ struct FantasyPlayerDetailsSheet: View {
         )
     }
 
-    private func historySection(_ details: FantasyPlayerDetailsData) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Previous 10 gameweeks")
-                .font(.headline)
+    private func jump(to id: String, upcoming: Bool) {
+        showingFixtures = upcoming
+        selectedTab = .history
+        expandedMatch = id
+        scrollTarget = "detail-" + id
+    }
 
-            if hasPlayedMatches(details) {
-                VStack(spacing: 0) {
-                    historyHeader
-                    ForEach(Array(details.historyRows.enumerated()), id: \.element.id) { index, row in
-                        historyRow(row)
-                        if index < details.historyRows.count - 1 {
-                            Divider()
-                                .overlay(Color.secondary.opacity(0.28))
-                        }
+    private func matchSummary(_ details: FantasyPlayerDetailsData) -> some View {
+        let recent = details.historyRows.prefix(5)
+        let next = details.upcomingFixtures.filter { !$0.isBlank }.prefix(5)
+        let total = recent.reduce(0) { $0 + $1.points }
+        let live = recent.contains { $0.liveStatus != nil }
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 5, alignment: .top),
+                            count: typeSize.isAccessibilitySize ? 2 : 5)
+        let heading = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout())
+        return VStack(alignment: .leading, spacing: 12) {
+            heading {
+                Text("Form").font(.headline)
+                if !typeSize.isAccessibilitySize { Spacer() }
+                if !recent.isEmpty {
+                    Text(recent.contains(where: \.awaitingPoints) ? "Points pending" : "\(total) pts" + (live ? " · includes live match" : ""))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            if recent.isEmpty { Text("No match history yet").font(.footnote) }
+            LazyVGrid(columns: columns) {
+                ForEach(recent.reversed()) { row in
+                    let points = row.formLabel
+                    matchTile(week: row.gameweek, team: row.opponentTeamName, code: row.shortName,
+                              home: row.wasHome, value: points, live: row.liveStatus != nil) {
+                        pointsPill(row, label: points)
+                    } action: {
+                        jump(to: row.id, upcoming: false)
                     }
                 }
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(FootballSectionAccent.venue.opacity(0.055))
-                )
-            } else {
-                matchHistoryEmptyState
+            }
+            Divider()
+            heading {
+                Text("Fixtures").font(.headline)
+                if !typeSize.isAccessibilitySize { Spacer() }
+                Text("Difficulty · 1 easy to 5 hard").font(.caption).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            if next.isEmpty { Text("No upcoming fixtures").font(.footnote) }
+            LazyVGrid(columns: columns) {
+                ForEach(next) { fixture in
+                    let value = fixture.difficulty.map(String.init) ?? "—"
+                    matchTile(week: fixture.gameweek, team: fixture.opponentTeamName, code: fixture.shortName,
+                              home: fixture.isHome == true, value: "difficulty \(value)", live: false) {
+                        Text(value).bold().foregroundStyle((fixture.difficulty ?? 5) < 5 ? Color.black : .white)
+                            .frame(maxWidth: .infinity).padding(.vertical, 5)
+                            .background(fixture.difficulty.map { fixtureDifficultyColor($0) } ?? Color(red: 0.16, green: 0.25, blue: 0.35),
+                                        in: RoundedRectangle(cornerRadius: 6))
+                    } action: {
+                        jump(to: fixture.id, upcoming: true)
+                    }
+                }
             }
         }
         .padding(12)
-        .footballTintedSurface(
-            accentColor: FootballSectionAccent.venue,
-            cornerRadius: 14,
-            accentOpacity: 0.20
-        )
+        .footballTintedSurface(accentColor: FootballSectionAccent.media, cornerRadius: 14, accentOpacity: 0.20)
     }
 
-    private var historyHeader: some View {
-        HStack(spacing: 8) {
-            headerCell("GW", width: 30)
-            Text("Opponent")
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            headerCell("Pts", width: 40)
-            headerCell("MP", width: 52)
-            headerCell("GS", width: 28)
-            headerCell("A", width: 28)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(FootballSectionAccent.venue.opacity(0.09))
-    }
-
-    private func historyRow(_ row: FantasyPlayerDetailsData.HistoryRow) -> some View {
-        HStack(spacing: 8) {
-            Text("\(row.gameweek)")
-                .font(.caption.monospacedDigit())
-                .frame(width: 30, alignment: .leading)
-
-            HStack(spacing: 6) {
-                teamLogoView(teamName: row.opponentTeamName, size: 16)
-                Text("\(row.opponentTeamName) (\(row.wasHome ? "H" : "A"))")
-                    .font(.caption)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+    private func matchTile<Badge: View>(week: Int, team: String, code: String, home: Bool, value: String,
+                                        live: Bool, badge: () -> Badge, action: @escaping () -> Void) -> some View {
+        let score = badge()
+        let gw = week > 0 ? "GW\(week)" : "TBC"
+        return Button(action: action) {
+            VStack(spacing: 6) {
+                Text(gw).foregroundStyle(.secondary)
+                teamLogoView(teamName: team, size: 28)
+                Text("\(code.isEmpty ? String(team.prefix(3)).uppercased() : code) (\(home ? "H" : "A"))")
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                score
+                if live { Text("LIVE").bold().foregroundStyle(.pink) }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            pointsHeatmapCell(row.points, width: 40)
-            Text(minutesWithStartsText(minutes: row.minutes, starts: row.starts))
-                .font(.caption.monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(width: 52, alignment: .trailing)
-            valueCell(row.goalsScored, width: 28)
-            valueCell(row.assists, width: 28)
+            .font(.caption)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(gw), \(team), \(home ? "home" : "away"), \(value)\(live ? ", live" : "")")
+        .accessibilityHint("Shows match details")
     }
 
-    private func headerCell(_ title: String, width: CGFloat) -> some View {
-        Text(title)
-            .font(.caption.weight(.semibold))
-            .frame(width: width, alignment: .trailing)
+    private func historySection(_ details: FantasyPlayerDetailsData) -> some View {
+        let rows = details.historyRows
+        return VStack(alignment: .leading, spacing: 6) {
+            if rows.isEmpty { Text("No match history yet") }
+            else {
+                if !typeSize.isAccessibilitySize { historyLine(nil).foregroundStyle(.secondary) }
+                ForEach(rows.prefix(showEarlier ? rows.count : 5)) { row in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button {
+                            expandedMatch = expandedMatch == row.id ? nil : row.id
+                        } label: {
+                            historyLine(row).frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Gameweek \(row.gameweek), \(row.opponentTeamName), \(row.wasHome ? "home" : "away"), \(row.result), \(row.beforeKickoff || row.awaitingPoints ? "points pending" : "\(row.points) points"), \(row.beforeKickoff || row.awaitingMinutes ? "minutes pending" : "\(row.minutes) minutes, \(row.appearancePoints ?? 0) appearance points"), \(row.goalsScored) goals, \(row.assists) assists")
+                        .accessibilityValue(expandedMatch == row.id ? "Expanded" : "Collapsed")
+                        if expandedMatch == row.id {
+                            if let stats = row.source {
+                                Text("Starts \(stats.starts) · Bonus \(stats.bonus) · Clean sheets \(stats.cleanSheets) · Conceded \(stats.goalsConceded) · Saves \(stats.saves)")
+                                Text("Yellow cards \(stats.yellowCards) · Red cards \(stats.redCards) · Own goals \(stats.ownGoals)")
+                                Text("xG \(stats.expectedGoals ?? "—") · xA \(stats.expectedAssists ?? "—") · Defensive contributions \(stats.defensiveContribution)")
+                            } else { Text("Full statistics pending") }
+                        }
+                        Divider()
+                    }
+                    .id("detail-" + row.id)
+                }
+                Text("Scores show the player’s team first.").foregroundStyle(.secondary)
+                if rows.count > 5 {
+                    Button(showEarlier ? "Show fewer matches" : "Show earlier matches") { showEarlier.toggle() }
+                        .frame(minHeight: 44)
+                }
+            }
+        }
+        .font(.caption)
+        .padding(12)
+        .footballTintedSurface(accentColor: FootballSectionAccent.venue, cornerRadius: 14, accentOpacity: 0.20)
     }
 
-    private func valueCell(_ value: Int, width: CGFloat) -> some View {
-        Text("\(value)")
-            .font(.caption.monospacedDigit())
-            .frame(width: width, alignment: .trailing)
+    private func historyPill(_ value: String, colour: Color, darkText: Bool, expanded: Bool = false) -> some View {
+        Text(value)
+            .bold().monospacedDigit()
+            .foregroundStyle(darkText ? Color.black : .white)
+            .padding(.horizontal, 4).padding(.vertical, expanded ? 5 : 3)
+            .frame(minWidth: 26, maxWidth: expanded ? .infinity : nil)
+            .background(colour, in: Capsule())
+    }
+
+    private func pointsPill(_ row: FantasyPlayerDetailsData.HistoryRow, label: String? = nil) -> some View {
+        let neutral = row.beforeKickoff || row.awaitingPoints
+        return historyPill(label ?? row.scoreLabel,
+                           colour: neutral ? .secondary : fantasyPointsHeatmapColor(row.points),
+                           darkText: !neutral && row.points > 0, expanded: label != nil)
+    }
+
+    @ViewBuilder
+    private func minutesPill(_ row: FantasyPlayerDetailsData.HistoryRow) -> some View {
+        switch row.appearancePoints {
+        case 0: historyPill("0", colour: .red, darkText: true)
+        case 1: historyPill(String(row.minutes), colour: Color(red: 0.95, green: 0.68, blue: 0.16), darkText: true)
+        case 2: historyPill(String(row.minutes), colour: .green, darkText: true)
+        default: historyPill("—", colour: .secondary, darkText: false)
+        }
+    }
+
+    @ViewBuilder
+    private func historyLine(_ row: FantasyPlayerDetailsData.HistoryRow?) -> some View {
+        if typeSize.isAccessibilitySize, let row {
+            VStack(alignment: .leading) {
+                Text("GW\(row.gameweek) · \(row.opponentTeamName) (\(row.wasHome ? "H" : "A")) · \(row.result)")
+                HStack { pointsPill(row); Text("pts"); minutesPill(row); Text("min") }
+                Text("\(row.goalsScored) goals · \(row.assists) assists")
+            }
+        } else {
+            HStack(spacing: 3) {
+                Text(row.map { String($0.gameweek) } ?? "GW").frame(width: 24)
+                HStack(spacing: 3) {
+                    if let row {
+                        teamLogoView(teamName: row.opponentTeamName, size: 16)
+                        Text("\(row.shortName) (\(row.wasHome ? "H" : "A"))")
+                    } else { Text("Opponent") }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                Text(row?.result ?? "Result")
+                    .foregroundStyle(row?.liveStatus == nil ? Color.primary : Color.pink)
+                    .frame(width: 57)
+                if let row {
+                    pointsPill(row).frame(width: 30)
+                    minutesPill(row).frame(width: 32)
+                } else {
+                    Text("Pts").frame(width: 30)
+                    Text("Min").frame(width: 32)
+                }
+                Text(row.map { String($0.goalsScored) } ?? "G").frame(width: 18)
+                Text(row.map { String($0.assists) } ?? "A").frame(width: 18)
+                Image(systemName: expandedMatch == row?.id ? "chevron.down" : "chevron.right")
+                    .opacity(row == nil ? 0 : 1).frame(width: 12)
+            }
+            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+        }
     }
 
     private func minutesWithStartsText(minutes: Int, starts: Int) -> String {
         guard starts > 1 else { return "\(minutes)" }
         return "\(minutes) (\(starts))"
-    }
-
-    private func pointsHeatmapCell(_ points: Int, width: CGFloat) -> some View {
-        Text("\(points)")
-            .font(.caption2.monospacedDigit().weight(.semibold))
-            .foregroundStyle(Color.white)
-            .frame(width: width, alignment: .center)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(pointsHeatmapColor(points).opacity(0.92))
-            )
     }
 
     @ViewBuilder
@@ -1560,21 +1626,6 @@ struct FantasyPlayerDetailsSheet: View {
         case 3: return Color(red: 0.95, green: 0.68, blue: 0.16)
         case 4: return Color(red: 0.91, green: 0.37, blue: 0.15)
         default: return Color(red: 0.78, green: 0.16, blue: 0.14)
-        }
-    }
-
-    private func pointsHeatmapColor(_ points: Int) -> Color {
-        switch points {
-        case ..<1:
-            return Color(red: 0.78, green: 0.16, blue: 0.14) // red
-        case 1...2:
-            return Color(red: 0.91, green: 0.37, blue: 0.15) // orange-red
-        case 3...4:
-            return Color(red: 0.95, green: 0.68, blue: 0.16) // amber
-        case 5...7:
-            return Color(red: 0.29, green: 0.71, blue: 0.27) // green
-        default:
-            return Color.green
         }
     }
 
@@ -1986,7 +2037,7 @@ struct FantasyPlayerDetailsSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 ForEach(Array(fixtures.prefix(5).enumerated()), id: \.element.id) { index, fixture in
-                    let expectedPoints = fixture.isBlank
+                    let expectedPoints = fixture.isBlank || fixture.gameweek == 0
                         ? nil
                         : expectedPointsForFixture(
                             recommendation: item,

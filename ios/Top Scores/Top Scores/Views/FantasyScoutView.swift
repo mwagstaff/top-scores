@@ -40,7 +40,7 @@ struct FantasyScoutView: View {
         VStack(alignment: .leading, spacing: 16) {
           if !store.message.isEmpty { Text(store.message).foregroundStyle(.yellow) }
           if performance || store.archive != nil {
-            ScoutPerformance(rows: store.history, scores: store.scores) { row in
+            ScoutPerformance(history: store.history, scores: store.scores) { row in
               Task {
                 await store.show(row, base: base)
                 performance = false
@@ -50,6 +50,12 @@ struct FantasyScoutView: View {
           if !performance, let data = store.current {
             if store.archive == nil && (stamp(data.deadline) ?? .distantFuture) < Date() {
               Text("Deadline passed. Waiting for the next gameweek.")
+            } else if store.archive == nil, !data.hasForecast, let week = data.weeks.first {
+              if let deadline = stamp(data.deadline) {
+                Text("Deadline " + deadline.formatted(date: .abbreviated, time: .shortened))
+                  .font(.footnote).foregroundStyle(.secondary)
+              }
+              ScoutWaitingView(week: week)
             } else {
               ScoutBoard(
                 store: store, data: data, archived: store.archive != nil,
@@ -60,7 +66,12 @@ struct FantasyScoutView: View {
             ProgressView("Loading Scout…")
           }
         }.padding().frame(maxWidth: 740, alignment: .leading)
-      }.onChange(of: store.selection) { _, _ in proxy.scrollTo("scoutPitch", anchor: .top) }
+      }
+      .scrollBounceBehavior(.always, axes: .vertical)
+      .accessibilityAction(named: "Refresh") {
+        Task { await store.refresh(base, manager: manager) }
+      }
+      .onChange(of: store.selection) { _, _ in proxy.scrollTo("scoutPitch", anchor: .top) }
         .onChange(of: store.archive?.revision) { _, value in
           if value != nil { proxy.scrollTo("scoutPitch", anchor: .top) }
         }
@@ -75,15 +86,10 @@ struct FantasyScoutView: View {
             store.selection = "Scout picks"
           }
         }
-        ToolbarItem(placement: .topBarTrailing) {
-          Button("Refresh", systemImage: "arrow.clockwise") {
-            Task { await store.refresh(base, manager: manager) }
-          }
-        }
       }
       .navigationDestination(item: $page) { title in
         ScrollView {
-          if let current = store.data {
+          if let current = store.data, current.hasForecast {
             ScoutBoard(store: store, data: current, archived: false, section: title)
               .padding().frame(maxWidth: 740, alignment: .leading)
           }
@@ -91,11 +97,72 @@ struct FantasyScoutView: View {
           .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
           .toolbar(.visible, for: .navigationBar)
       }
+      .onChange(of: store.data?.hasForecast) { _, ready in if ready != true { page = nil } }
       .onChange(of: store.data?.deadline) { _, _ in page = nil }
       .refreshable { await store.refresh(base, manager: manager) }
       .task(id: store.retry) { if store.retry > 0 { await store.calculate(base) } }
   }
 }
+struct ScoutWaitingView: View {
+  private static let artwork = UIImage(named: "scout-stands")
+  let week: Int
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.scenePhase) private var scenePhase
+
+  var body: some View {
+    VStack(spacing: 18) {
+      if let artwork = Self.artwork {
+        Image(uiImage: artwork).resizable().scaledToFit()
+          .overlay {
+            if !reduceMotion && scenePhase == .active {
+              GeometryReader { bounds in
+                let width = bounds.size.width
+                let height = bounds.size.height
+                lights([0.60, 0.69], y: 0.24, width: width, height: height,
+                       diameter: 0.16, duration: 2.6, colour: .white)
+                lights([0.18, 0.82], y: 0.51, width: width, height: height,
+                       diameter: 0.22, duration: 3.7, colour: .mint.opacity(0.7))
+              }
+            }
+          }
+          .frame(maxWidth: 352).accessibilityHidden(true)
+      }
+      VStack(spacing: 8) {
+        Text("The Scout is in the stands").font(.title2.bold())
+          .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+        Text("Our Scout is watching this week’s matches and taking notes. Check back closer to Gameweek \(week) for the latest picks.")
+          .foregroundStyle(Color(red: 0.72, green: 0.78, blue: 0.86))
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      Button("Back to FPL") { dismiss() }.buttonStyle(.bordered).controlSize(.large)
+    }
+    .multilineTextAlignment(.center).padding(20).frame(maxWidth: .infinity)
+    .background(Color(red: 0.039, green: 0.082, blue: 0.129))
+    .clipShape(RoundedRectangle(cornerRadius: 16))
+    .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white.opacity(0.12)))
+    .environment(\.colorScheme, .dark)
+  }
+
+  // Positions are fractions of the illustration so the lights stay aligned on iPad and iPhone.
+  private func lights(_ xs: [CGFloat], y: CGFloat, width: CGFloat, height: CGFloat,
+                      diameter: CGFloat, duration: Double, colour: Color) -> some View {
+    ZStack {
+      ForEach(xs, id: \.self) { x in
+        Circle().fill(RadialGradient(colors: [colour, .mint.opacity(0.32), .clear],
+                                    center: .center, startRadius: 0, endRadius: width * diameter / 2))
+          .frame(width: width * diameter, height: width * diameter)
+          .position(x: width * x, y: height * y)
+      }
+    }
+    .phaseAnimator([false, true]) { view, bright in
+      view.opacity(bright ? 0.85 : 0)
+    } animation: { _ in .easeInOut(duration: duration) }
+  }
+}
+
+#Preview("Scout waiting") { ScoutWaitingView(week: 15).padding() }
+
 struct ScoutBoard: View {
   @Bindable var store: ScoutStore
   let data: ScoutSnapshot
@@ -767,8 +834,48 @@ private struct ScoutEditor: View {
     }
   }
 }
+struct ScoutExpertScores: View {
+  var totals: [String: ScoutHistory.Total]?
+  var weekly: [String: ScoutHistory.Comparison]?
+  @Environment(\.dynamicTypeSize) private var size
+  private let names = ["FFScout": "Fantasy Football Scout", "PL": "Premier League Scout"]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      ForEach(["FFScout", "PL"], id: \.self) { key in
+        let total = totals?[key]
+        let week = weekly?[key]
+        VStack(alignment: .leading, spacing: 3) {
+          Text(names[key] ?? key).font(.subheadline.weight(.semibold))
+          if let scout = total?.scout ?? week?.scout, let expert = total?.expert ?? week?.expert {
+            let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+              : AnyLayout(HStackLayout(spacing: 16))
+            layout {
+              Text("Top Scores **\(scout)**")
+              Text("Expert **\(expert)**")
+            }.monospacedDigit().font(.subheadline)
+          } else {
+            Text(week != nil ? "Awaiting final points" : weekly == nil
+              ? "No shared results yet" : "No selection recorded").font(.caption).foregroundStyle(.secondary)
+          }
+          if let total {
+            Text("\(total.weeks) shared \(total.weeks == 1 ? "week" : "weeks")"
+              + (total.retrospective > 0 ? " · \(total.retrospective) captured after deadline" : ""))
+              .font(.caption).foregroundStyle(.secondary)
+          } else if week?.retrospective == true {
+            Text("Captured after deadline").font(.caption).foregroundStyle(.secondary)
+          }
+        }.fixedSize(horizontal: false, vertical: true)
+          .accessibilityElement(children: .combine)
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading)
+      .multilineTextAlignment(.leading)
+  }
+}
+
 private struct ScoutPerformance: View {
-  let rows: [ScoutHistory.Row]
+  let history: ScoutHistory?
+  private var rows: [ScoutHistory.Row] { history?.rows ?? [] }
   let scores: [String: Int]
   let open: (ScoutHistory.Row) -> Void
   private struct Point: Identifiable {
@@ -799,7 +906,8 @@ private struct ScoutPerformance: View {
     Text(
       "£100m rebuilt each week without chips. Your official scores include chips and deductions."
     ).font(.footnote)
-    if rows.isEmpty { Text("No deadline selections recorded yet.") }
+    if history == nil { Text("Waiting for performance history.") }
+    else if rows.isEmpty { Text("No deadline selections recorded yet.") }
     let done = rows.filter { $0.score != nil }
     if !done.isEmpty {
       let count = Double(done.count)
@@ -814,6 +922,14 @@ private struct ScoutPerformance: View {
         ).symbol(.circle)
       }.frame(height: 180)
     }
+    if let totals = history?.expertTotals, !rows.isEmpty {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("Expert comparisons").font(.headline)
+        Text("Season totals include only weeks with both teams recorded. We count the starting XI without captain bonuses or substitutions.")
+          .font(.footnote).foregroundStyle(.secondary)
+        ScoutExpertScores(totals: totals)
+      }.padding().background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
+    }
     ForEach(rows) { r in
       Button {
         open(r)
@@ -821,7 +937,7 @@ private struct ScoutPerformance: View {
         VStack(alignment: .leading) {
           Text(
             "GW\(r.gw) · " + pts(r.projected) + " projected · "
-              + (r.score.map(String.init) ?? "Pending"))
+              + (r.score.map { "Scout " + String($0) } ?? "Pending")).font(.headline).padding(.trailing, 20)
           if let score = r.score {
             Text("Average \(r.average ?? 0) · Captain \(r.captainScore ?? 0)").font(.caption)
             if let mine = scores[String(r.gw)] {
@@ -831,8 +947,17 @@ private struct ScoutPerformance: View {
               Text("Mean player error " + pts(mae)).font(.caption)
             }
           }
+          if let experts = r.experts {
+            Divider().padding(.vertical, 4)
+            Text("Starting XI").font(.caption.weight(.semibold))
+            ScoutExpertScores(weekly: experts)
+          }
         }.frame(maxWidth: .infinity, alignment: .leading)
-      }
+          .padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+          .overlay(alignment: .topTrailing) {
+            Image(systemName: "chevron.right").font(.caption).padding(12).accessibilityHidden(true)
+          }
+      }.buttonStyle(.plain)
     }
   }
 }

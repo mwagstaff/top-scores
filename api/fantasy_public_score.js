@@ -4,10 +4,11 @@ const PUBLIC_PLAYER_FIELDS = ['id', 'web_name', 'first_name', 'second_name', 'te
 function publicPlayer(player) {
   return Object.fromEntries(PUBLIC_PLAYER_FIELDS.map(key => [key, player[key]]));
 }
-function scorePublicSquad({ bootstrap, picks, live, fixtures, event }) {
+function scorePublicSquad({ bootstrap, picks, live, fixtures, event, calculateWithoutEntry = false }) {
   const elements = new Map(bootstrap.elements.map(player => [player.id, player]));
   const stats = new Map(live.elements.map(player => [player.id, player.stats]));
   const finalized = event.data_checked === true;
+  const officialPicks = finalized && !calculateWithoutEntry;
   const benchBoost = picks.active_chip === 'bboost';
   const captainMultiplier = picks.active_chip === '3xc' ? 3 : 2;
   const players = picks.picks.map(pick => {
@@ -20,7 +21,7 @@ function scorePublicSquad({ bootstrap, picks, live, fixtures, event }) {
       ...publicPlayer(player), participated, pickPosition: pick.position, isCaptain: pick.is_captain,
       isViceCaptain: pick.is_vice_captain, stats: playerStats,
       rawPoints: playerStats.total_points || 0,
-      multiplier: finalized ? pick.multiplier : pick.position <= 11 ? (pick.is_captain ? captainMultiplier : 1) : benchBoost ? 1 : 0,
+      multiplier: officialPicks ? pick.multiplier : pick.position <= 11 ? (pick.is_captain ? captainMultiplier : 1) : benchBoost ? 1 : 0,
       fixtures: playerFixtures,
       started: playerFixtures.some(f => f.started),
       inPlay: playerFixtures.some(f => f.started && !f.finished && !f.finished_provisional),
@@ -30,7 +31,7 @@ function scorePublicSquad({ bootstrap, picks, live, fixtures, event }) {
   }).sort((a, b) => a.pickPosition - b.pickPosition);
   const substitutions = [];
   const notes = [];
-  if (finalized) {
+  if (officialPicks) {
     for (const substitution of picks.automatic_subs || []) {
       substitutions.push({ incoming: substitution.element_in, outgoing: substitution.element_out, confirmed: true });
     }
@@ -49,10 +50,10 @@ function scorePublicSquad({ bootstrap, picks, live, fixtures, event }) {
       const [out] = missing.splice(index, 1);
       counts[out.element_type]--; counts[substitute.element_type]++;
       out.multiplier = 0; substitute.multiplier = 1;
-      substitutions.push({ incoming: substitute.id, outgoing: out.id, confirmed: false });
+      substitutions.push({ incoming: substitute.id, outgoing: out.id, confirmed: finalized });
     }
   }
-  if (!finalized) {
+  if (!officialPicks) {
     const captain = players.find(p => p.isCaptain);
     const vice = players.find(p => p.isViceCaptain);
     if (captain?.absent && vice && vice.multiplier > 0 && vice.participated) {

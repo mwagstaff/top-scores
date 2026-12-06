@@ -1,0 +1,123 @@
+[
+  {
+    "season": 2026,
+    "gw": 6,
+    "source": "FFScout",
+    "url": "https://www.fantasyfootballscout.co.uk/2026/10/09/fpl-gameweek-6-scout-picks-four-double-ups",
+    "published": "2026-10-09T19:20:00Z",
+    "ids": [1, 230, 115, 449, 124, 12, 426, 453, 569, 411, 249]
+  },
+  {
+    "season": 2026,
+    "gw": 7,
+    "source": "FFScout",
+    "url": "https://www.fantasyfootballscout.co.uk/2026/10/16/fpl-gameweek-7-scout-picks-three-double-ups",
+    "published": "2026-10-16T16:30:00Z",
+    "ids": [384, 8, 115, 112, 124, 12, 68, 53, 346, 411, 165]
+  },
+  {
+    "season": 2026,
+    "gw": 8,
+    "source": "FFScout",
+    "url": "https://www.fantasyfootballscout.co.uk/2026/10/23/fpl-gameweek-8-scout-picks-four-double-ups",
+    "published": "2026-10-23T10:40:00Z",
+    "ids": [1, 87, 334, 31, 480, 68, 94, 154, 346, 411, 165]
+  },
+  {
+    "season": 2026,
+    "gw": 9,
+    "source": "FFScout",
+    "url": "https://www.fantasyfootballscout.co.uk/2026/10/30/fpl-gameweek-9-scout-picks-villa-triple-up",
+    "published": "2026-10-30T17:15:00Z",
+    "ids": [597, 87, 112, 566, 53, 40, 512, 154, 249, 411, 166]
+  },
+  {
+    "season": 2026,
+    "gw": 10,
+    "source": "FFScout",
+    "url": "https://www.fantasyfootballscout.co.uk/2026/11/06/fpl-gameweek-10-scout-picks-arsenal-triple-up",
+    "published": "2026-11-06T11:00:00Z",
+    "ids": [1, 8, 115, 356, 229, 40, 15, 68, 249, 411, 379]
+  },
+  {
+    "season": 2026,
+    "gw": 11,
+    "source": "FFScout",
+    "url": "https://www.fantasyfootballscout.co.uk/2026/11/20/fpl-gameweek-11-scout-picks-arsenal-triple-up-2",
+    "published": "2026-11-20T17:00:00Z",
+    "ids": [1, 566, 4, 115, 112, 512, 124, 15, 166, 411, 379]
+  },
+  {
+    "season": 2026,
+    "gw": 12,
+    "source": "FFScout",
+    "url": "https://www.fantasyfootballscout.co.uk/2026/11/27/fpl-gameweek-12-scout-picks-leeds-triple-up-no-arsenal",
+    "published": "2026-11-27T10:30:00Z",
+    "ids": [385, 112, 334, 115, 366, 68, 124, 480, 166, 346, 379]
+  },
+  {
+    "season": 2026,
+    "gw": 13,
+    "source": "FFScout",
+    "url": "https://www.fantasyfootballscout.co.uk/2026/12/01/fpl-gameweek-13-scout-picks-chelsea-liverpool-spurs-doubles",
+    "published": "2026-12-01T12:25:00Z",
+    "ids": [496, 112, 4, 356, 366, 40, 183, 480, 411, 79, 170]
+  },
+  {
+    "season": 2026,
+    "gw": 14,
+    "source": "FFScout",
+    "url": "https://www.fantasyfootballscout.co.uk/2026/12/04/fpl-gameweek-14-scout-picks-three-triple-ups-in-free-hit-xi",
+    "published": "2026-12-04T17:20:00Z",
+    "ids": [385, 330, 60, 566, 504, 426, 453, 68, 366, 411, 346]
+  },
+  {
+    "season": 2026,
+    "gw": 8,
+    "source": "PL",
+    "url": "https://www.premierleague.com/en/news/4744348",
+    "ids": [82, 8, 472, 334, 154, 480, 15, 68, 411, 165, 106]
+  },
+  {
+    "season": 2026,
+    "gw": 9,
+    "source": "PL",
+    "url": "https://www.premierleague.com/en/news/4750445",
+    "ids": [597, 533, 566, 112, 154, 40, 512, 68, 53, 411, 166]
+  },
+  {
+    "season": 2026,
+    "gw": 10,
+    "source": "PL",
+    "url": "https://www.premierleague.com/en/news/4756626",
+    "ids": [57, 4, 229, 115, 40, 15, 68, 124, 411, 379, 249]
+  },
+  {
+    "season": 2026,
+    "gw": 12,
+    "source": "PL",
+    "url": "https://www.premierleague.com/en/news/4771382",
+    "ids": [57, 115, 112, 334, 426, 68, 15, 124, 379, 166, 346]
+  },
+  {
+    "season": 2026,
+    "gw": 14,
+    "source": "PL",
+    "url": "https://www.premierleague.com/en/news/4782656",
+    "ids": [385, 4, 115, 566, 366, 68, 453, 70, 411, 346, 582]
+  },
+  {
+    "season": 2026,
+    "gw": 11,
+    "source": "PL",
+    "url": "https://www.premierleague.com/en/news/4764656",
+    "ids": [57, 4, 115, 112, 399, 68, 512, 124, 411, 379, 166]
+  },
+  {
+    "season": 2026,
+    "gw": 13,
+    "source": "PL",
+    "url": "https://www.premierleague.com/en/news/4777710",
+    "ids": [467, 4, 356, 112, 480, 366, 68, 453, 411, 379, 170]
+  }
+]

@@ -19,7 +19,10 @@ export const initialSeed: Seed | null = (() => {
     const seed: Seed | null = JSON.parse(
       document.getElementById("football-seed")?.textContent || "null",
     );
-    if (seed?.rendered && seed.locale !== Intl.DateTimeFormat().resolvedOptions().locale) return null;
+    if (seed?.rendered && seed.locale !== Intl.DateTimeFormat().resolvedOptions().locale) {
+      // Reformat UK fixture dates in the browser without discarding the initial reports.
+      return seed.match || seed.matches ? { ...seed, rendered: false } : null;
+    }
     return seed;
   } catch {
     return null;

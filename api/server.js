@@ -44,6 +44,7 @@ const {
   normalizeTeamRankingSource,
 } = require("./config");
 const {
+  bsdMinute,
   projectBsdMatches,
   projectBsdMatchDetails,
   projectBsdStandings,
@@ -80,10 +81,12 @@ const {
   getOperationalDataset: getMongoOperationalDataset,
   saveOperationalDataset: saveMongoOperationalDataset,
   upsertBsdRecords,
+  upsertBsdRecord,
   registerCalendarSubscription,
   getCalendarSubscription,
   saveAppCrashReport,
 } = require("./mongo_client");
+const kickoffUpdates = require("./kickoff_update_store").createStore({ read: getBsdRecords, save: upsertBsdRecord });
 const { generateICalendar } = require("./ical_feed");
 const {
   matchDetailsWithBsdPlayerImages,
@@ -18607,6 +18610,8 @@ function getMatchDetailsStatePayload(payload) {
     tv_channels: uniqueChannels(normalizedPayload.tv_channels),
   };
 
+  if (payload.kickoff_update) statePayload.kickoff_update = payload.kickoff_update;
+
   if (normalizedPayload.home_team_id != null) {
     statePayload.home_team_id = String(normalizedPayload.home_team_id);
   }
@@ -25232,6 +25237,7 @@ app.get(`${API_PREFIX}/matches`, async (req, res) => {
       mergedDataset.updated_at,
       bbcRangeDataset.updated_at,
       broadcastPriorities.updatedAt,
+      kickoffUpdates.changedAt,
       // A deployment can change ratings without changing upstream fixtures.
       new Date(PROCESS_START_TIME_SECONDS * 1000).toISOString(),
     ]);
@@ -25450,7 +25456,7 @@ app.get(`${API_PREFIX}/matches`, async (req, res) => {
     res.set("X-Has-More", hasMore ? "true" : "false");
     res.set("X-Sort-Order", sortOrder);
     const pagedWithLeagueId = addLeagueIdToMatchPayloads(
-      localizeMatchPayloads(paged, displayTimeZone)
+      localizeMatchPayloads(paged.map(kickoffUpdates.present), displayTimeZone)
     );
     if (includeMeta) {
       res.json({
@@ -25606,15 +25612,16 @@ app.post(`${API_PREFIX}/matches/states`, async (req, res) => {
       const detailsPayload = lookup.payloadsById.get(matchId) || null;
       if (!detailsPayload) return null;
       scheduleMatchDetailsBackfill(detailsPayload, { trigger: "batch_states" });
+      const current = kickoffUpdates.present(detailsPayload);
       return summaryOnly
-        ? getMatchDetailsSummaryPayload(detailsPayload)
-        : getMatchDetailsStatePayload(detailsPayload);
+        ? getMatchDetailsSummaryPayload(current)
+        : getMatchDetailsStatePayload(current);
     })
     .filter(Boolean);
   const displayTimeZone = requestedMatchTimeZone(req.query.time_zone);
 
   const latestUpdated = newestIsoTimestamp(
-    payload.map((item) => (item && item.updated_at ? item.updated_at : null))
+    [kickoffUpdates.changedAt, ...payload.map(item => item.updated_at)]
   );
   if (latestUpdated) {
     res.set("X-Last-Updated", latestUpdated);
@@ -25695,7 +25702,7 @@ app.get(`${API_PREFIX}/matches/:matchId`, async (req, res) => {
     res.set("X-Player-Image-Source", "bsd");
     res.json(
       applyPublicMatchPresentation(
-        localizeMatchDetailsPayload(bsdDetailsWithImages),
+        localizeMatchDetailsPayload(kickoffUpdates.present(bsdDetailsWithImages)),
         teamShortNameLookup
       )
     );
@@ -26037,6 +26044,9 @@ app.get(`${API_PREFIX}/matches/:matchId/commentary`, async (req, res) => {
   try {
     const payload = await require("./bsd_commentary").getMatchCommentary(id);
     if (!payload) return res.status(404).json({ error: "Match not found." });
+    if (req.query.format === "text") {
+      return res.type("text/plain").send(payload.commentary.map(line => line.text).join("\n\n"));
+    }
     res.json(payload);
   } catch (error) {
     console.warn("[API] Match commentary unavailable:", error.message);
@@ -26082,6 +26092,7 @@ function currentFixturePlayerStats(match, row, element, context) {
     watchabilityTeamNamesMatch(teamName(fixture.team_a), match.away_team));
   if (!fixture) return result;
 
+  result.fpl_fixture_id = fixture.id;
   const live = context.live?.elements?.find(e => e.id === element.id);
   const breakdown = live?.explain?.find(entry => entry.fixture === fixture.id)?.stats;
   for (const [key, identifier] of [["minutes_played", "minutes"], ["goals", "goals_scored"],
@@ -26098,7 +26109,7 @@ function currentFixturePlayerStats(match, row, element, context) {
   return result;
 }
 
-function liveMatchPlayers(match, lineup, stats) {
+function liveMatchPlayers(match, lineup, stats, incidents = []) {
   const players = new Map();
   for (const side of ["home", "away"]) {
     const team = lineup?.lineup_status === "confirmed" && lineup.lineups?.[side];
@@ -26133,6 +26144,11 @@ function liveMatchPlayers(match, lineup, stats) {
       }
     }
   }
+  for (const incident of incidents) {
+    if (incident.type !== "substitution" || incident.player_out_id == null) continue;
+    const player = players.get(String(incident.player_out_id));
+    if (player) player.offMinute = bsdMinute(incident.minute, incident.added_time);
+  }
   return players;
 }
 
@@ -26145,20 +26161,28 @@ async function currentPlayerMatch(playerID, fantasy) {
   const context = { teams: cachedFantasyBootstrap?.teams || [], fixtures: cachedFantasyFixtures,
     gameweek: fantasyBootstrapCurrentEvent?.id, live: cachedFantasyEventLive };
   const query = { _id: { $in: matches.map(match => String(match.match_details_id)) } };
-  const [lineups, performances] = await Promise.all([
+  const [lineups, performances, incidents] = await Promise.all([
     getBsdRecords("bsd_lineups", query), getBsdRecords("bsd_player_stats", query),
+    getBsdRecords("bsd_incidents", { ...query, "payload.incidents.type": "substitution" },
+      { projection: { "payload.incidents.type": 1, "payload.incidents.player_out_id": 1,
+        "payload.incidents.minute": 1, "payload.incidents.added_time": 1 } }),
   ]);
   for (const match of matches) {
     const id = String(match.match_details_id);
     const lineup = lineups.find(doc => String(doc._id) === id)?.payload;
     const stats = performances.find(doc => String(doc._id) === id)?.payload?.player_stats || [];
-    const players = liveMatchPlayers(match, lineup, stats);
+    const events = incidents.find(doc => String(doc._id) === id)?.payload?.incidents;
+    const players = liveMatchPlayers(match, lineup, stats, events);
+    const result = (player, fpl) => ({
+      ...currentFixturePlayerStats(match, player.row, fpl, context),
+      substituted_off_at: player.offMinute ?? null,
+    });
     if (!fantasy) {
       const player = players.get(playerID);
       if (!player) continue;
       const team = context.teams.find(team => watchabilityTeamNamesMatch(player.team, team.name));
       const fpl = team && livePlayerElement(player.name, elements.filter(e => e.team === team.id));
-      return currentFixturePlayerStats(match, player.row, fpl, context);
+      return result(player, fpl);
     }
     const team = context.teams.find(t => t.id === element.team);
     const clubPlayers = elements.filter(e => e.team === element.team);
@@ -26173,7 +26197,7 @@ async function currentPlayerMatch(playerID, fantasy) {
       }
       verified.push(player);
     }
-    if (verified.length === 1) return currentFixturePlayerStats(match, verified[0].row, element, context);
+    if (verified.length === 1) return result(verified[0], element);
   }
   return { match: null };
 }
@@ -26191,7 +26215,7 @@ function previousFantasyAppearance(matches, history, fixtures, teams) {
       isFinishedMatchStatus(m.score_status) && watchabilityTeamNamesMatch(home, m.home_team) &&
       watchabilityTeamNamesMatch(away, m.away_team));
     if (match) return { match, stats: bsdPlayerMatchStats({ minutes_played: row.minutes,
-      goals: row.goals_scored, goal_assist: row.assists, saves: row.saves }), fpl_points: row.total_points ?? null };
+      goals: row.goals_scored, goal_assist: row.assists, saves: row.saves }), fpl_points: row.total_points ?? null, fpl_fixture_id: row.fixture };
   }
   return null;
 }
@@ -26276,7 +26300,7 @@ function latestPlayerAppearance(bsd, fpl) {
     for (const [key, value] of Object.entries(bsd.stats)) {
       if (value != null) stats[key] = value;
     }
-    return { ...bsd, stats, fpl_points: fpl.fpl_points };
+    return { ...fpl, ...bsd, stats, fpl_points: fpl.fpl_points };
   }
   return Date.parse(fpl.match.kickoff_at) > Date.parse(bsd.match.kickoff_at) ? fpl : bsd;
 }
@@ -29863,6 +29887,31 @@ app.get(`${API_PREFIX}/admin/results`, async (req, res) => {
       message: error.message,
     });
   }
+});
+
+app.put(`${API_PREFIX}/admin/results/:matchId/kickoff-update`, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const token = process.env.KICKOFF_UPDATE_ADMIN_TOKEN;
+  if (!token) return res.status(503).json({ error: "Configure KICKOFF_UPDATE_ADMIN_TOKEN to edit updates." });
+  if (!hasValidLiveFootballTvAdminToken(req, token)) return res.status(401).json({ error: "Invalid admin token." });
+  try {
+    const match = (await getBsdMatchesForServing()).find(m => String(m.match_details_id || m.id) === req.params.matchId);
+    if (!match) return res.status(404).json({ error: "Unknown match." });
+    let update;
+    try { update = require("./kickoff_updates").manualUpdate(req.body?.update, Date.now()); }
+    catch (error) { return res.status(400).json({ error: error.message }); }
+    await kickoffUpdates.override(match, update);
+    res.json({ update });
+  } catch { res.status(503).json({ error: "Could not save the update." }); }
+});
+
+app.get(`${API_PREFIX}/admin/results/:matchId/kickoff-update`, async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const match = (await getBsdMatchesForServing()).find(m => String(m.match_details_id || m.id) === req.params.matchId);
+    if (!match) return res.status(404).json({ error: "Unknown match." });
+    res.json({ update: kickoffUpdates.manual(match), visible: kickoffUpdates.get(match) });
+  } catch { res.status(503).json({ error: "Could not load the update." }); }
 });
 
 app.get(`${API_PREFIX}/admin/results/:matchId`, async (req, res) => {
@@ -34099,9 +34148,16 @@ function startApiRuntime() {
   scheduleEplSeasonStatusDailyRefresh();
   scheduleDeferredApiWarmTasks();
 
+  const refreshKickoffUpdates = () => getBsdMatchesForServing()
+    .then(matches => kickoffUpdates.refresh(matches))
+    .catch(error => console.warn("[kickoff updates]", error.message));
+  void refreshKickoffUpdates();
+  const kickoffTimer = setInterval(refreshKickoffUpdates, 30000);
+  kickoffTimer.unref();
   runtimeServer = app.listen(PORT, () => {
     console.log(`Server listening on http://localhost:${PORT}`);
   });
+  runtimeServer.once("close", () => clearInterval(kickoffTimer));
 
   return runtimeServer;
 }

@@ -163,3 +163,34 @@ test('confirmed updates mark public 503s and stop rival requests, ordinary failu
   }
   assert.equal(calls,2);
 });
+
+test('locked Scout keeps captain succession and bench scoring after finalisation without manager hits', async () => {
+  const d = fixture();
+  d.bootstrap.events[0].data_checked = true;
+  d.live.elements[4].stats = { minutes: 0, total_points: 0 };
+  let reads = 0;
+  const service = createFantasyService(async url => {
+    if (url.endsWith('/pitch/1')) {
+      reads++;
+      return Response.json({ gw: 1, deadline: '2020-01-01T00:00:00.000Z', ids: d.picks.picks.map(p => p.element), captain: 5, vice: 6, cost: 996 });
+    }
+    return Response.json(url.includes('bootstrap') ? d.bootstrap : url.includes('fixtures') ? d.fixtures : d.live);
+  }, 'https://example.test');
+  const score = await service.scout(1);
+  assert.equal(score.points, 24);
+  assert.equal(score.transferCost, 0);
+  assert.equal(score.players[5].multiplier, 2);
+  assert.equal(score.players[12].multiplier, 1);
+  assert.equal(score.finalized, true);
+  assert.equal(score.value, 996);
+  await service.scout(1);
+  assert.equal(reads, 1);
+});
+
+test('player detail splits a double gameweek forecast and leaves unscheduled xP unknown', async () => {
+  const bootstrap = {elements:[{id:1,team:1,element_type:2,ep_next:"6.0"}],teams:[],events:[{id:12,is_next:true}]};
+  const summary = {history:[],fixtures:[{id:1,event:12},{id:2,event:12},{id:3,event:null}]};
+  const service = createFantasyService(async url => Response.json(url.includes('bootstrap') ? bootstrap : summary));
+  const data = await service.player(1);
+  assert.deepEqual(data.fixtures.map(f=>f.xp),[2.9,2.9,null]);
+});

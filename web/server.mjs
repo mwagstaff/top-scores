@@ -84,7 +84,7 @@ const app = express();
 app.get("/fixtures", (req, res) => res.redirect(308, `/${req.originalUrl.includes("?") ? req.originalUrl.slice(req.originalUrl.indexOf("?")) : ""}`));
 
 app.disable("x-powered-by");
-const fantasyService = registerFantasy(app);
+const fantasyService = registerFantasy(app, apiBaseUrl);
 registerFantasySync(app, { fantasyService });
 registerFantasyAppLinks(app);
 registerArtwork(app, apiBaseUrl);

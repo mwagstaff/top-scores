@@ -2,6 +2,10 @@
 
 Open **Scout** from FPL in Top Scores or visit `/fpl/scout`. The public pitch is available without a linked team. Both clients use the same API for projections, legal squads, captaincy, bench order, transfers and history. All changes are previews. The manager confirms any changes separately in FPL.
 
+On the main FPL pitch, select the binoculars in the manager row to see the Scout’s team and bench. Your avatar stays first. The Scout ranks among rivals by gameweek points, following any tied rivals. The comparison uses the last £100m selection saved before that week’s deadline, with normal captaincy and automatic substitutions and no chips or transfer hits. It appears once play starts, remains available after settlement and is hidden for weeks without a locked selection. The separate Scout button still opens planning.
+
+When no fixture in the next gameweek has a usable BSD expected-goals forecast, Scout shows “The Scout is in the stands”. Performance stays available. Picks return on refresh as soon as coverage begins, with a warning if some forecasts are missing. Both clients respect reduced motion.
+
 ## Reading a recommendation
 
 - **Scout picks** builds a new squad for the next open deadline. The standard budget is £100m. Unlimited removes the spending cap. My budget uses bank plus selling proceeds and accounts for savings on retained players. The displayed market value can exceed that budget.
@@ -10,6 +14,7 @@ Open **Scout** from FPL in Top Scores or visit `/fpl/scout`. The public pitch is
 - The planner considers one, three or five upcoming gameweeks, limited by the remaining season. It can roll transfers, fund purchases through cheaper replacements and optionally take four-point deductions. Prices stay fixed at the latest snapshot. Figures include already incurred costs where supplied. Individual swaps show player projections before formation, captaincy and deductions.
 - Chip previews compare using a chip now with saving it within the visible fixture window and its eligibility dates. Wildcard uses at least three weeks where possible. Free Hit previews last one week. Later non-Wildcard estimates use the projected squad or its last known composition. Check chip availability and any restored squad after Free Hit.
 - **Performance** opens the original deadline team, final scoring players and comparisons with the FPL average and available manager history. Only overlapping scored weeks count for a manager comparison.
+- **Expert comparisons** shows Fantasy Football Scout and Premier League Scout alongside Top Scores for each gameweek and across the season. Each pair uses only settled weeks with both starting XIs recorded. Captain multipliers and automatic substitutes are excluded. A missing team never counts as zero. Late captures are included and labelled. On iPhone, pull down on Scout or Performance to refresh.
 
 ## Website navigation
 
@@ -56,6 +61,8 @@ All paths below are relative to `/api/v1/fantasy/scout`.
 | POST /plan | Revision, scenario and optional squad in the request body. Money is in tenths of a million. A 409 requires fresh data and a 422 indicates invalid or infeasible inputs |
 | GET /history and /history/:gw | Deadline summaries and detailed snapshots. Optional season is the starting calendar year |
 
+The history endpoint reads the evaluator’s local results.json from `~/.local/share/top-scores-scout-evaluation/data` or `SCOUT_EVALUATION_DIR`. The API process needs read access to this directory. Weekly `experts` and season `expertTotals` expose scores and coverage only. A missing report leaves ordinary history available.
+
 Mongo stores BSD forecasts in `bsd_predictions`, fixture rows in `fantasy_player_history`, compressed model inputs in `fantasy_scout_projections`, the last published revision in `fantasy_scout_selections` and settled scores in `fantasy_scout_results`. A selection freezes at its deadline. Final scoring waits for completed fixtures and FPL's checked flag. Retain these collections for evaluation.
 
 ## Verification and backtesting
@@ -74,3 +81,5 @@ rtk npm --prefix api run scout:backtest
 The storage test skips unless `SCOUT_TEST_MONGO` points to an isolated loopback Mongo instance. It creates and drops its own test database. The separate browser test needs Playwright and Chrome, or an explicit `PLAYWRIGHT_MODULE` and `PLAYWRIGHT_CHANNEL`. Requests are intercepted locally. Run FantasyScoutTests, ScoutRenderingTests, FantasyPreferenceSyncTests and FantasyAutoSubstitutionTests on an iOS simulator.
 
 Run the backtest with the API Mongo environment configured. It reads settled deadline records and emits JSON by gameweek and model version. Compare player error, bias, sample sizes and actual squad scores against FPL projections, season averages, form and the existing Assistant Manager. Review coverage by position, expected minutes and projected points. Partial baselines can have different player pools. Historical match results alone cannot reconstruct pre-deadline availability, prices or forecasts. An empty report is expected before the first archived gameweek settles.
+
+The [December 2026 public squad study](FPL_SCOUT_STUDY.md) covers reconstructed historical replays, independent validation, expert comparisons and the optional local shadow evaluator. Its experiment settings leave published selection defaults unchanged.

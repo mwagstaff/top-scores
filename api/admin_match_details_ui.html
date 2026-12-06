@@ -222,6 +222,9 @@
         align-items: flex-start;
       }
     }
+    #kickoff-form { display: grid; gap: 12px; max-width: 42rem; }
+    #kickoff-form label { display: grid; gap: 4px; }
+    #kickoff-form input, #kickoff-form button { padding: 9px; font: inherit; min-width: 0; }
   </style>
 </head>
 <body>
@@ -244,6 +247,24 @@
       <div id="meta" class="meta-grid"></div>
     </section>
 
+    <section class="panel">
+      <h2>Kick-off update</h2>
+      <p id="kickoff-current"></p>
+      <details id="kickoff-editor">
+        <summary>Override automatic reporting</summary>
+        <p>Shown only while delayed or postponed. Enter dates in your local time. Clearing the override restores automatic reporting.</p>
+        <form id="kickoff-form" method="post">
+          <label>Reason (optional if a new time is known)<input name="reason" maxlength="230"></label>
+          <label>Revised kick-off<input name="revised" type="datetime-local"></label>
+          <label>Source name<input name="source" required maxlength="80"></label>
+          <label>Source link<input name="url" type="url" required placeholder="https://"></label>
+          <label>Published (defaults to now)<input name="published" type="datetime-local"></label>
+          <label>Kick-off admin token<input id="kickoff-token" type="password" required autocomplete="off"></label>
+          <div><button>Save override</button> <button type="submit" value="clear" formnovalidate>Clear override</button></div>
+        </form>
+      </details>
+      <p role="status" id="kickoff-message"></p>
+    </section>
     <section class="panel">
       <h2>Match Timeline</h2>
       <div id="timeline" class="stack"></div>
@@ -530,6 +551,46 @@
       }
     }
 
+    const form = document.getElementById("kickoff-form");
+    const message = document.getElementById("kickoff-message");
+    const endpoint = apiBasePrefix + "/api/v1/admin/results/" + encodeURIComponent(matchId) + "/kickoff-update";
+    const localInput = value => {
+      if (!value) return "";
+      const date = new Date(value);
+      return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    };
+    async function loadUpdate() {
+      const response = await fetch(endpoint, { cache: "no-store" });
+      const { update, visible, error } = await response.json();
+      if (!response.ok) throw Error(error);
+      document.getElementById("kickoff-current").textContent = visible
+        ? [update ? "Manual" : "Automatic", visible.reason, visible.source,
+           visible.revised_kickoff_at && new Date(visible.revised_kickoff_at).toLocaleString()].filter(Boolean).join(" · ")
+        : "No update currently displayed.";
+      for (const key of ["reason", "source", "url"]) form.elements[key].value = update?.[key] || "";
+      form.elements.revised.value = localInput(update?.revised_kickoff_at);
+      form.elements.published.value = localInput(update?.published_at);
+    }
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const fields = Object.fromEntries(new FormData(form));
+      const update = event.submitter?.value === "clear" ? null : {
+        reason: fields.reason, source: fields.source, url: fields.url,
+        revised_kickoff_at: fields.revised ? new Date(fields.revised).toISOString() : null,
+        published_at: fields.published ? new Date(fields.published).toISOString() : null,
+      };
+      try {
+        message.textContent = "Saving…";
+        const response = await fetch(endpoint, { method: "PUT", headers: {
+          "Content-Type": "application/json", Authorization: "Bearer " + document.getElementById("kickoff-token").value,
+        }, body: JSON.stringify({ update }) });
+        if (!response.ok) throw Error((await response.json()).error || "Save failed");
+        document.getElementById("kickoff-token").value = "";
+        await loadUpdate();
+        message.textContent = update ? "Override saved." : "Automatic reporting restored.";
+      } catch (error) { message.textContent = error.message; }
+    };
+    loadUpdate().catch(error => { message.textContent = error.message; });
     load();
   </script>
 </body>

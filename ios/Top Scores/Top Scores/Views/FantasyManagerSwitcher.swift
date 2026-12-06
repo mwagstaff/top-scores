@@ -6,14 +6,25 @@ struct FantasyManagerSwitcher: View {
     let selectedEntryID: Int?
     let gameweekID: Int?
     let staleEntryIDs: Set<Int>
+    var liveEntryIDs: Set<Int> = []
+    var scoutLive = false
     var hidesScores = false
+    var comparison: (own: Int, scout: Int)?
+    var scoutSelected = false
+    var selectScout: () -> Void = {}
     let select: (Int) -> Void
     let addRival: () -> Void
 
     @ScaledMetric(relativeTo: .caption) private var scaledBadgeSize = 44.0
     private var badgeSize: CGFloat { min(scaledBadgeSize, 76) }
 
+    static func scoutPredecessor(in entries: [FantasyLeagueTableEntry], points: Int) -> Int? {
+        // Keep the manager first and preserve saved rival order on ties.
+        entries.last { $0.isUser || ($0.currentGameweekScore ?? Int.min) >= points }?.entryID
+    }
+
     var body: some View {
+        let predecessor = comparison.flatMap { Self.scoutPredecessor(in: entries, points: $0.scout) }
         HStack(alignment: .top, spacing: 10) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
@@ -28,6 +39,9 @@ struct FantasyManagerSwitcher: View {
                                     }
                                 }
                                 .id(entry.entryID)
+                            if entry.entryID == predecessor, let comparison {
+                                scoutButton(points: comparison.scout).id("scout")
+                            }
                         }
                     }
                     .padding(.horizontal, 7)
@@ -36,10 +50,14 @@ struct FantasyManagerSwitcher: View {
                 }
                 .scrollIndicators(.hidden)
                 .onChange(of: entries.map(\.entryID)) { _, _ in
-                    if let selectedEntryID { proxy.scrollTo(selectedEntryID, anchor: .center) }
+                    if scoutSelected { proxy.scrollTo("scout", anchor: .center) }
+                    else if let selectedEntryID { proxy.scrollTo(selectedEntryID, anchor: .center) }
+                }
+                .onChange(of: predecessor) { _, _ in
+                    if scoutSelected { proxy.scrollTo("scout", anchor: .center) }
                 }
                 .onChange(of: selectedEntryID) { _, entryID in
-                    if let entryID {
+                    if !scoutSelected, let entryID {
                         proxy.scrollTo(entryID, anchor: .center)
                     }
                 }
@@ -67,10 +85,52 @@ struct FantasyManagerSwitcher: View {
         }
     }
 
+    private func scoreBadge(_ score: Int?, stale: Bool, live: Bool) -> some View {
+        Text(score.map(String.init) ?? "—")
+            .font(.caption2.weight(.bold))
+            .monospacedDigit()
+            .foregroundStyle(live ? Color.white : Color(.systemBackground))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(live ? Color.inPlayStatus : stale ? Color.yellow : Color(.label), in: Capsule())
+            .overlay(Capsule().stroke(Color(.systemBackground), lineWidth: 2))
+            .overlay {
+                if live && !hidesScores { LivePulseBorder(shape: Capsule()).allowsHitTesting(false) }
+            }
+            .fixedSize()
+            .offset(x: 7, y: -5)
+            .opacity(hidesScores ? 0 : 1)
+    }
+
+    private func scoutButton(points: Int) -> some View {
+        Button(action: selectScout) {
+            VStack(spacing: 10) {
+                Image(systemName: "binoculars.fill")
+                    .font(.title3)
+                    .foregroundStyle(.black)
+                    .frame(width: badgeSize, height: badgeSize)
+                    .background(Color.mint, in: Circle())
+                    .overlay {
+                        if scoutSelected { Circle().stroke(Color.accentColor, lineWidth: 2).padding(-4) }
+                    }
+                    .overlay(alignment: .topTrailing) { scoreBadge(points, stale: false, live: scoutLive) }
+                Text("Scout").font(.caption.weight(.semibold)).foregroundStyle(.mint)
+            }
+            .frame(minWidth: badgeSize + 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(FantasyManagerPillButtonStyle())
+        .accessibilityLabel("Scout")
+        .accessibilityValue("\(points) points" + (scoutLive ? ", live" : ""))
+        .accessibilityAddTraits(scoutSelected ? .isSelected : [])
+        .accessibilityHint("Shows the Scout’s team for this gameweek")
+    }
+
     private func managerButton(_ entry: FantasyLeagueTableEntry) -> some View {
-        let selected = entry.entryID == selectedEntryID
+        let selected = !scoutSelected && entry.entryID == selectedEntryID
         let initials = fantasyManagerInitials(entry.managerName)
         let stale = staleEntryIDs.contains(entry.entryID) && displayedScore(entry) != nil
+        let live = !stale && displayedScore(entry) != nil && liveEntryIDs.contains(entry.entryID)
         return Button { select(entry.entryID) } label: {
             VStack(spacing: 10) {
                 FantasyManagerBadge(entryID: entry.entryID, source: entry.clubBadgeSrc, size: badgeSize)
@@ -81,17 +141,7 @@ struct FantasyManagerSwitcher: View {
                     }
                 }
                 .overlay(alignment: .topTrailing) {
-                    Text(displayedScore(entry).map(String.init) ?? "—")
-                        .font(.caption2.weight(.bold))
-                        .monospacedDigit()
-                        .foregroundStyle(Color(.systemBackground))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(stale ? Color.yellow : Color(.label), in: Capsule())
-                        .overlay(Capsule().stroke(Color(.systemBackground), lineWidth: 2))
-                        .fixedSize()
-                        .offset(x: 7, y: -5)
-                        .opacity(hidesScores ? 0 : 1)
+                    scoreBadge(displayedScore(entry), stale: stale, live: live)
                 }
                 Text(initials)
                     .font(.caption.weight(.semibold))
@@ -103,13 +153,14 @@ struct FantasyManagerSwitcher: View {
         .buttonStyle(FantasyManagerPillButtonStyle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(entry.managerName), \(entry.teamName)\(entry.isUser ? ", your team" : "")")
-        .accessibilityValue(hidesScores ? "" : scoreAccessibilityValue(entry, stale: stale))
+        .accessibilityValue(hidesScores ? "" : scoreAccessibilityValue(entry, stale: stale) + (live ? ", live" : ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityHint("Shows this manager’s team")
     }
 
     private func displayedScore(_ entry: FantasyLeagueTableEntry) -> Int? {
-        entry.squad?.scorePhase == .expected ? nil : entry.currentGameweekScore
+        if entry.isUser, let comparison { return comparison.own }
+        return entry.squad?.scorePhase == .expected ? nil : entry.currentGameweekScore
     }
 
     private func scoreAccessibilityValue(_ entry: FantasyLeagueTableEntry, stale: Bool) -> String {

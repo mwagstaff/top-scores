@@ -264,7 +264,7 @@ function isDisallowedGoalVarDecision(decision, confirmed) {
 }
 
 // Maps BSD status/period/current_minute to the internal score_status vocabulary:
-// null | "HT" | "FT" | "AET" | "Pens" | "POSTPONED" | "ABANDONED" | "ET" | "ET <minute>" | minute | "LIVE").
+// null | "HT" | "FT" | "AET" | "Pens" | "DELAYED" | "POSTPONED" | "ABANDONED" | "ET" | "ET <minute>" | minute | "LIVE").
 function mapBsdStatus(event, options = {}) {
   const status = String(event.status || "").trim().toLowerCase();
   const period = String(event.period || "").trim().toLowerCase();
@@ -287,6 +287,7 @@ function mapBsdStatus(event, options = {}) {
   if (!status || status === "notstarted" || status === "not_started" || status === "ns") {
     return null;
   }
+  if (status === "delayed" && !(Number(minute) > 0)) return "DELAYED";
   if (["postponed", "abandoned", "suspended", "interrupted"].includes(status)) {
     const played = Number(minute) > 0 ||
       /^(?:1t|2t|1h|2h|1st_half|2nd_half|first_half|second_half|ht|halftime|et|extra_time)$/i.test(period) ||
@@ -1645,6 +1646,7 @@ async function projectBsdMatchDetails(eventId, options = {}) {
 }
 
 module.exports = {
+  bsdMinute,
   bsdPlayerMatchStats,
   bsdEventToCanonicalMatch,
   projectBsdMatches,

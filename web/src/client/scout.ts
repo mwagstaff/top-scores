@@ -73,6 +73,7 @@ export type Plan = {
   }[];
 };
 export type Snapshot = {
+  hasForecast?: boolean; // Full-round coverage on the trimmed SSR seed.
   season: string;
   weeks: number[];
   deadline: string;
@@ -85,7 +86,15 @@ export type Snapshot = {
   stale?: boolean;
   result?: { score: number; actual: Record<number, number>; used: number[]; captain: number };
 };
+type ExpertSource = "FFScout" | "PL";
+export type ExpertTotals = Partial<Record<ExpertSource, {
+  scout: number;
+  expert: number;
+  weeks: number;
+  retrospective: number;
+}>>;
 export type History = {
+  experts?: Partial<Record<ExpertSource, { scout?: number; expert?: number; retrospective: boolean }>>;
   season: string;
   gw: number;
   projected: number;

@@ -33,7 +33,12 @@ test('keyboard navigation, view restoration, focus, typing and compact layouts',
       if (removed) body = body.filter(item => item.match_details_id !== 'chelsea');
       if (url.searchParams.has('epl_only') || url.searchParams.has('view_option')) body = body.filter(item => item.league === 'Premier League');
     } else if (url.pathname.endsWith('/tables')) body = { leagues: [] };
-    else if (url.pathname.endsWith('/teams/catalog')) body = { teams: [] };
+    else if (url.pathname.endsWith('/teams/catalog')) body = { teams: [
+      {name:'Arsenal', aliases:[], source_team_ids:['1']}, {name:'Norwich', aliases:[], source_team_ids:['2']},
+    ] };
+    else if (url.pathname.endsWith('/squad')) body = {players:[{id:'7',name:'Test keeper'}]};
+    else if (url.pathname.endsWith('/manager')) body = null;
+    else if (url.pathname.includes('/players/')) return route.fulfill({status:404,json:{}});
     else if (url.pathname.includes('/matches/')) body = fixture(url.pathname.split('/').at(-1), '2026-11-14', 'Arsenal', 'Premier League', 'LIVE');
     else if (url.pathname.includes('/fantasy') || url.pathname.includes('/fpl')) {
       await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Test offline' }) }); return;
@@ -118,7 +123,7 @@ test('keyboard navigation, view restoration, focus, typing and compact layouts',
       await press('t'); await page.waitForURL(url => url.pathname === '/tables');
       await page.getByRole('heading', { name: 'League tables', exact: true }).waitFor();
       await press('s'); await page.waitForURL(url => url.pathname === '/');
-      assert.equal(query().get('scope'), 'all');
+      await waitQuery('scope', 'all');
       await page.waitForFunction(() => document.querySelectorAll('.scores-primary .fixture-details-link').length === 3);
       await press('ArrowLeft'); await waitQuery('date', '2026-11-13');
       await press('ArrowRight'); await waitQuery('date', '2026-11-14');
@@ -131,14 +136,48 @@ test('keyboard navigation, view restoration, focus, typing and compact layouts',
       await press('Enter'); await page.waitForURL('**/competitions/Championship**');
       await press('Escape'); await page.waitForURL(url => url.pathname === '/');
     });
-    await t.test('R and F route correctly; FPL exposes the competition picker', async () => {
+    await t.test('Escape unwinds player, team and match views to filtered Results', async () => {
       await press('r'); await page.waitForURL(url => url.pathname === '/results');
+      await page.locator('.fixture-details-link').first().waitFor();
+      await press('/');
+      await page.getByRole('searchbox').fill('Norwich');
+      const results = page.url();
+      await page.locator('.fixture-details-link').first().click();
+      await page.locator('.match-page').waitFor();
+      const match = page.url();
+      await page.locator('.hero-team a').first().click();
+      const player = page.getByRole('button',{name:/Test keeper/});
+      await player.click();
+      await page.getByRole('button',{name:'Close player details'}).waitFor();
+      const team = page.url();
+      await press('Escape');
+      assert.equal(page.url(), team);
+      assert.ok(await player.evaluate(el => el === document.activeElement));
+      await press('Escape');
+      await page.waitForURL(match);
+      await page.locator('.match-page').waitFor();
+      await press('Escape');
+      await page.waitForURL(results);
+      assert.equal(await page.getByRole('searchbox').inputValue(), 'Norwich');
+      await press('Escape');
+      assert.equal(page.url(), results);
+      assert.equal(await page.getByRole('searchbox').count(), 0);
+    });
+    await t.test('FPL help and competition picker close in place and competition returns to FPL', async () => {
       await press('f'); await page.waitForURL(url => url.pathname === '/fpl');
       await page.locator('.site-layout-fantasy').waitFor();
+      await press('c'); await page.locator('dialog[open] .keyboard-competition-list a').first().waitFor();
+      await press('Escape');
+      assert.equal(new URL(page.url()).pathname, '/fpl');
+      assert.equal(await page.locator('dialog[open]').count(), 0);
+      await press('?'); await page.locator('dialog[open]').waitFor();
+      await press('Escape');
+      assert.equal(new URL(page.url()).pathname, '/fpl');
       await press('c'); await page.locator('dialog[open] .keyboard-competition-list a').first().waitFor();
       await press('ArrowDown'); await press('Enter');
       await page.waitForURL('**/competitions/Championship**');
       assert.equal(await page.locator('dialog[open]').count(), 0);
+      await press('Escape'); await page.waitForURL(url => url.pathname === '/fpl');
       await press('Escape'); await page.waitForURL(url => url.pathname === '/');
     });
     await t.test('help traps focus; opt-out persists and preserves arrows', async () => {
@@ -157,9 +196,10 @@ test('keyboard navigation, view restoration, focus, typing and compact layouts',
       await press('Escape');
     });
     await t.test('native modifiers are ignored and live row removal preserves useful focus', async () => {
-      await focusBody(); await press('s'); await page.waitForURL(url => url.pathname === '/');
+      await focusBody(); await press('s'); await page.waitForURL(url => url.pathname === '/' && !url.searchParams.has('date') && url.searchParams.has('scope'));
       await press('ArrowLeft'); await waitQuery('date', '2026-11-13');
       await press('ArrowRight'); await waitQuery('date', '2026-11-14');
+      await waitQuery('scope', 'all');
       const before = page.url(); await press('Alt+ArrowRight'); assert.equal(page.url(), before);
       await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', isComposing: true })));
       assert.equal(page.url(), before);

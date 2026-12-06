@@ -5,6 +5,7 @@ const mongo = require("../mongo_client"),
   bsd = require("../bsd_client");
 const { project, historyRows, version } = require("./projection");
 const { settle } = require("./score");
+const { readEvaluations, scoutPerformance, summary } = require("./performance");
 const { pool } = require("./worker");
 const hash = (x) => createHash("sha256").update(JSON.stringify(x)).digest("hex");
 const iso = () => new Date(Date.now()).toISOString();
@@ -18,19 +19,6 @@ function expiryFor(bootstrap, gw) {
   for (const c of bootstrap.chips || [])
     if (c.start_event <= gw && c.stop_event >= gw) expiry[c.name] = c.stop_event;
   return expiry;
-}
-function summary(s, r) {
-  return {
-    season: s.season,
-    gw: s.weeks[0],
-    deadline: s.deadline,
-    projected: s.standard.points,
-    score: r?.score ?? null,
-    average: r?.average ?? null,
-    captainScore: r?.captainScore ?? null,
-    errors: r?.errors || null,
-    version: s.version,
-  };
 }
 function createScout({ updating = () => false, source, fetchBootstrap, fetchFixtures, remote, matchTeam, nameScore, legacy }) {
   const workers = pool(),
@@ -430,7 +418,22 @@ function createScout({ updating = () => false, source, fetchBootstrap, fetchFixt
             r,
           ]),
         );
-        return { rows: rows.map((s) => summary(s, results.get(s.weeks[0]))) };
+        return scoutPerformance(rows, results, await readEvaluations());
+      }),
+    );
+    // Only the deadline-locked standard team belongs on the live pitch.
+    app.get(
+      base + "/pitch/:gw",
+      route(async (req) => {
+        const gw = Number(req.params.gw);
+        const db = await mongo.getDb();
+        const row = await db.collection("fantasy_scout_selections").findOne(
+          { _id: key(season, gw), deadline: { $lte: iso() } },
+          { projection: { standard: 1, deadline: 1, updated: 1 } },
+        );
+        if (!row?.standard || !(Date.parse(row.updated) < Date.parse(row.deadline))) return null;
+        const { ids, captain, vice, cost } = row.standard;
+        return { gw, deadline: row.deadline, ids, captain, vice, cost };
       }),
     );
     app.get(

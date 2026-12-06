@@ -95,7 +95,6 @@ struct MatchRow: View {
     var prefersShortTeamNames: Bool = true
     var body: some View {
         matchCard
-            .opacity(match.isPostponed ? 0.5 : 1.0)
             .task(id: "\(match.matchDetailsID ?? match.id)|\(showTeamEvents)|\(match.isInProgress)|\(match.isFinished)|\(match.isAbandoned)") {
                 await loadTeamEventsIfNeeded()
             }
@@ -387,7 +386,7 @@ struct MatchRow: View {
 
     private var homeScoreText: String? {
         if match.isPostponed {
-            return "P"
+            return nil
         }
         return match.homeScore.map(String.init)
     }
@@ -492,14 +491,14 @@ struct MatchRow: View {
 
     private var awayScoreText: String? {
         if match.isPostponed {
-            return "P"
+            return nil
         }
         return match.awayScore.map(String.init)
     }
 
     private var centerStatusText: String {
         if match.isPostponed {
-            return match.time
+            return isLargePresentation ? "Postponed" : "Postp"
         }
         if match.isAbandoned {
             return "ABD"
@@ -638,12 +637,14 @@ struct MatchRow: View {
                     .frame(minWidth: 14, alignment: .trailing)
             }
 
-            MatchTimeStatusView(
-                text: centerStatusText,
-                isLive: match.isInProgress,
-                isLargePresentation: isLargePresentation,
-                accessibilityText: match.isAbandoned ? "Match abandoned" : nil
-            )
+            TimelineView(.explicit(match.delayCheckDates)) { _ in
+                MatchTimeStatusView(
+                    text: centerStatusText,
+                    isLive: match.isInProgress,
+                    isLargePresentation: isLargePresentation,
+                    accessibilityText: match.isPostponed ? "Match postponed" : match.isAbandoned ? "Match abandoned" : nil
+                )
+            }
             .fixedSize(horizontal: true, vertical: false)
 
             if let awayScoreText {
@@ -1510,18 +1511,80 @@ private struct MatchCardChrome: ViewModifier {
     }
 }
 
-struct MatchTimeStatusView: View {
-    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+struct KickoffUpdateView: View {
+    let update: KickoffUpdate
 
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let revised = update.revised {
+                Text("Revised kick-off · \(revised.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.subheadline.bold())
+                if let source = update.timeSource { sourceLink(source) }
+            }
+            if let reason = update.reason {
+                Text(verbatim: reason).font(.subheadline)
+            }
+            sourceLink(update.attribution)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private func sourceLink(_ source: KickoffSource) -> some View {
+        if let url = source.sourceURL {
+            Link(destination: url) {
+                Label {
+                    Text(verbatim: source.source + (source.published.map {
+                        " · " + (source.observed == true ? "Checked " : "") + $0.formatted(date: .abbreviated, time: .shortened)
+                    } ?? ""))
+                    .underline()
+                } icon: {
+                    Image(systemName: "arrow.up.right.square")
+                }
+                .font(.footnote)
+                .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens the source report")
+        }
+    }
+}
+
+struct LivePulseBorder<Border: InsettableShape>: View {
+    let shape: Border
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let red = Color(red: 1, green: 0.08, blue: 0.2)
+
+    var body: some View {
+        if reduceMotion {
+            shape.strokeBorder(red, lineWidth: 2)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
+                let phase = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 4) / 4
+                let glow = Color.white.opacity(0.82 + 0.18 * cos(phase * 4 * .pi))
+                shape.strokeBorder(AngularGradient(stops: [
+                    .init(color: red, location: 0), .init(color: glow, location: 0.1),
+                    .init(color: red, location: 0.2), .init(color: red, location: 1)
+                ], center: .center, angle: .degrees(360 * phase)), lineWidth: 2)
+            }
+        }
+    }
+}
+
+struct MatchTimeStatusView: View {
     let text: String
     let isLive: Bool
     var isLargePresentation: Bool = false
     var accessibilityText: String? = nil
 
-    @State private var isPulsing = false
+    private var isWaiting: Bool { ["Postp", "Postponed", "Delayed"].contains(text) }
 
     private var showsBadge: Bool {
-        isLive || isFinished
+        isLive || isFinished || isWaiting
     }
 
     private var isFinished: Bool {
@@ -1532,12 +1595,8 @@ struct MatchTimeStatusView: View {
         isLive && MatchStatusFormatter.isActivelyPlaying(text)
     }
 
-    private var shouldPulse: Bool {
-        isActivelyPlaying && !accessibilityReduceMotion
-    }
-
     private var tintColor: Color {
-        isLive ? .inPlayStatus : .finishedMatchStatus
+        isWaiting ? Color(red: 1, green: 0.76, blue: 0.34) : isLive ? .inPlayStatus : .finishedMatchStatus
     }
 
     var body: some View {
@@ -1546,9 +1605,6 @@ struct MatchTimeStatusView: View {
                 Circle()
                     .fill(Color.white)
                     .frame(width: 6, height: 6)
-                    .opacity(isPulsing ? 0.58 : 1)
-                    .scaleEffect(isPulsing ? 0.86 : 1)
-                    .animation(pulseAnimation, value: isPulsing)
                     .accessibilityHidden(true)
             }
 
@@ -1567,7 +1623,7 @@ struct MatchTimeStatusView: View {
                 if isLive {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(tintColor)
-                } else if isFinished {
+                } else if isFinished || isWaiting {
                     // The dark backing keeps the translucent green legible over stadium photos.
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color(white: 0.08))
@@ -1576,24 +1632,16 @@ struct MatchTimeStatusView: View {
                 }
             }
             .overlay {
-                if isFinished {
+                if isActivelyPlaying {
+                    LivePulseBorder(shape: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .allowsHitTesting(false)
+                } else if isFinished || isWaiting {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(tintColor.opacity(0.95), lineWidth: 1)
                 }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: accessibilityText ?? accessibilityStatusText))
-            .onAppear {
-                isPulsing = shouldPulse
-            }
-            .onChange(of: shouldPulse) { _, newValue in
-                isPulsing = newValue
-            }
-    }
-
-    private var pulseAnimation: Animation? {
-        guard shouldPulse else { return nil }
-        return .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
     }
 
     private var statusFont: Font {

@@ -123,6 +123,13 @@ nonisolated struct ScoutSnapshot: Codable {
   let standard, unlimited: ScoutPick
   let result: Result?
   var stale: Bool?
+
+  var hasForecast: Bool {
+    guard let gw = weeks.first else { return false }
+    return players.contains { player in
+      player.details.contains { $0.gw == gw && $0.forecast }
+    }
+  }
 }
 nonisolated struct ScoutPlan: Codable {
   struct Chip: Codable, Identifiable {
@@ -160,6 +167,15 @@ nonisolated struct ScoutRequest: Encodable, Equatable {
   var custom: Bool { !locked.isEmpty || !start.isEmpty || !exclude.isEmpty || captain != nil }
 }
 nonisolated struct ScoutHistory: Decodable {
+  struct Comparison: Codable {
+    let scout, expert: Int?
+    let retrospective: Bool
+  }
+  struct Total: Decodable {
+    let scout, expert, weeks, retrospective: Int
+  }
+  let expertTotals: [String: Total]?
+
   struct Row: Codable, Identifiable {
     struct Accuracy: Codable {
       let n: Int
@@ -170,6 +186,7 @@ nonisolated struct ScoutHistory: Decodable {
     let projected: Double
     let score, average, captainScore: Int?
     let errors: [String: Accuracy]?
+    let experts: [String: Comparison]?
     var id: Int { gw }
   }
   let rows: [Row]
@@ -205,5 +222,38 @@ nonisolated enum ScoutAPI {
         ?? Failure(error: "Scout is temporarily unavailable.")
     }
     return try JSONDecoder().decode(T.self, from: data)
+  }
+}
+
+nonisolated struct ScoutPitchSelection: Decodable {
+  let gw: Int
+  let deadline: String
+  let ids: [Int]
+  let captain: Int
+  let vice: Int
+  let cost: Int
+
+  func picks(for week: FantasyGameweek) -> FantasyPicksResponse? {
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    func date(_ text: String) -> Date? {
+      fractional.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+    }
+    guard gw == week.id, let locked = date(deadline), locked == week.deadlineTime.flatMap(date),
+          ids.count == 15, Set(ids).count == 15, captain != vice,
+          ids.prefix(11).contains(captain), ids.prefix(11).contains(vice) else { return nil }
+    return FantasyPicksResponse(
+      picks: ids.enumerated().map { index, id in
+        FantasyPick(element: id, position: index + 1, multiplier: index >= 11 ? 0 : (id == captain ? 2 : 1),
+                    isCaptain: id == captain, isViceCaptain: id == vice, elementType: nil)
+      },
+      entryHistory: FantasyEntryHistory(event: gw, points: 0, rank: nil, overallRank: nil,
+                                        eventTransfersCost: 0, pointsOnBench: nil, teamValue: cost))
+  }
+
+  static func comparison(own: Int, scout: Int) -> String {
+    let gap = abs(own - scout)
+    if gap == 0 { return "You and the Scout are level" }
+    return "\(own > scout ? "You lead the Scout" : "The Scout leads you") by \(gap) point\(gap == 1 ? "" : "s")"
   }
 }

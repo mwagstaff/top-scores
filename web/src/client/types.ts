@@ -54,6 +54,12 @@ export interface Match {
   aggregateAwayScore?: number | null;
   firstLegHomeScore?: number | null;
   firstLegAwayScore?: number | null;
+  kickoffAt?: string | null;
+  kickoffUpdate?: (KickoffSource & {
+    reason: string | null;
+    revised_kickoff_at: string | null;
+    time_source?: KickoffSource | null;
+  }) | null;
   scoreStatus?: string | null;
   penaltyResult?: string | null;
   detailsUrl?: string | null;
@@ -379,4 +385,12 @@ export interface MatchCommentary {
   updated_at: string | null;
   stale: boolean;
   refresh_after_seconds: number | null;
+}
+
+
+export interface KickoffSource {
+  source: string;
+  url: string;
+  published_at: string;
+  observed?: boolean;
 }

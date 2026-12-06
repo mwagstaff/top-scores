@@ -1582,8 +1582,8 @@ struct MatchesView: View {
 
     @ViewBuilder
     private func matchButton(for match: Match, day: MatchDay) -> some View {
+        let update = match.visibleKickoffUpdate
         let openMatch = {
-            guard !match.isPostponed else { return }
             guard fixturesCoordinator.allowsMatchNavigation else {
                 diagnosticLog("[MatchesView] suppressed match navigation during date swipe")
                 return
@@ -1624,7 +1624,7 @@ struct MatchesView: View {
                 // Plain buttons must include the row's empty space in hit testing.
                 .contentShape(Rectangle())
         }
-        .disabled(match.isPostponed)
+        .disabled(match.isPostponed && update == nil)
         .buttonStyle(.plain)
         .accessibilityIdentifier("scoresMatch-\(match.id)")
         .onAppear {
@@ -1637,6 +1637,38 @@ struct MatchesView: View {
                     mode: mode
                 )
             }
+        }
+
+        if let update {
+            Button(action: openMatch) {
+                HStack(spacing: 6) {
+                    if let revised = update.revised {
+                        ViewThatFits(in: .horizontal) {
+                            Text("Revised kick-off · \(revised.formatted(date: .abbreviated, time: .shortened))")
+                                .fixedSize()
+                            Text("Revised kick-off · \(revised.formatted(.dateTime.day().month().hour().minute()))")
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        Text(match.isPostponed ? "Postponement details" : "Delay details")
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption.bold())
+                        .accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 7)
+                .background(Color.orange.opacity(0.14), in: Capsule())
+                .overlay(Capsule().stroke(Color.orange.opacity(0.85), lineWidth: 1))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
+            .accessibilityHint("Opens match details with the full update and sources")
+            .accessibilityIdentifier("scoresKickoffUpdate-\(match.id)")
         }
     }
 

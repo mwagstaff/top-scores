@@ -1,3 +1,4 @@
+import { useEscapeDismiss } from "../escape";
 import { useEffect, useState } from "react";
 import { fetchMatchCommentary } from "../api";
 import type { MatchCommentary as CommentaryPayload } from "../types";
@@ -8,6 +9,7 @@ export function MatchCommentary({ matchId, isLive }: { matchId: string; isLive: 
   const [retry, setRetry] = useState(0);
   const [importantOnly, setImportantOnly] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  useEscapeDismiss(showAll, () => setShowAll(false));
 
   useEffect(() => {
     let disposed = false;

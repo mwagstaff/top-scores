@@ -691,6 +691,7 @@ struct FantasyElementSummaryResponse: Codable, Hashable {
 }
 
 struct FantasyElementSummaryFixture: Codable, Hashable {
+    let fixtureID: Int?
     let event: Int?
     let opponentTeam: Int?
     let teamH: Int?
@@ -701,6 +702,7 @@ struct FantasyElementSummaryFixture: Codable, Hashable {
     let finished: Bool?
 
     enum CodingKeys: String, CodingKey {
+        case fixtureID = "id"
         case event
         case opponentTeam = "opponent_team"
         case teamH = "team_h"
@@ -713,6 +715,7 @@ struct FantasyElementSummaryFixture: Codable, Hashable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        fixtureID = Self.decodeFlexibleInt(container: container, key: .fixtureID)
         event = Self.decodeFlexibleInt(container: container, key: .event)
         opponentTeam = Self.decodeFlexibleInt(container: container, key: .opponentTeam)
         teamH = Self.decodeFlexibleInt(container: container, key: .teamH)
@@ -756,6 +759,10 @@ struct FantasyElementSummaryFixture: Codable, Hashable {
 }
 
 struct FantasyElementSummaryHistory: Codable, Hashable {
+    let fixtureID: Int?
+    let homeScore: Int?
+    let awayScore: Int?
+    let expectedAssists: String?
     let round: Int
     let opponentTeam: Int
     let wasHome: Bool
@@ -778,6 +785,10 @@ struct FantasyElementSummaryHistory: Codable, Hashable {
     let kickoffTime: String?
 
     enum CodingKeys: String, CodingKey {
+        case fixtureID = "fixture"
+        case homeScore = "team_h_score"
+        case awayScore = "team_a_score"
+        case expectedAssists = "expected_assists"
         case round
         case opponentTeam = "opponent_team"
         case wasHome = "was_home"
@@ -802,6 +813,10 @@ struct FantasyElementSummaryHistory: Codable, Hashable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        fixtureID = Self.decodeFlexibleInt(container: container, key: .fixtureID)
+        homeScore = Self.decodeFlexibleInt(container: container, key: .homeScore)
+        awayScore = Self.decodeFlexibleInt(container: container, key: .awayScore)
+        expectedAssists = try? container.decode(String.self, forKey: .expectedAssists)
         round = Self.decodeFlexibleInt(container: container, key: .round) ?? 0
         opponentTeam = Self.decodeFlexibleInt(container: container, key: .opponentTeam) ?? 0
         totalPoints = Self.decodeFlexibleInt(container: container, key: .totalPoints) ?? 0
@@ -2276,6 +2291,16 @@ enum FantasyProvisionalBonusResolver {
 }
 
 enum FantasyLiveScoringEngine {
+    nonisolated static func isOnPitch(player: FantasyDisplayPlayer, lineup: MatchTeamLineup?) -> Bool {
+        guard let lineup else { return player.minutesPlayed > 0 }
+        if lineup.substitutions.contains(where: { lineupPlayerMatches($0.playerOn, player: player) }) ||
+            lineup.startingLineup.contains(where: { lineupPlayerMatches($0, player: player) }) {
+            return !hasBeenSubstitutedOff(player: player, lineup: lineup)
+        }
+        if lineup.substitutes.contains(where: { lineupPlayerMatches($0, player: player) }) { return false }
+        return player.minutesPlayed > 0
+    }
+
     nonisolated static func hasBeenSubstitutedOff(
         player: FantasyDisplayPlayer,
         lineup: MatchTeamLineup?
@@ -2367,7 +2392,7 @@ enum FantasyLiveScoringEngine {
             provisionalBonus ?? 0
         )
 
-        let appearancePoints = minutes == 0 ? 0 : (minutes < 60 ? 1 : 2)
+        let appearancePoints = FantasyPlayerDetailsBuilder.appearancePoints(for: minutes)
         let goalPointsPerGoal: Int = {
             switch player.positionType {
             case .goalkeeper: return 10
@@ -2982,8 +3007,11 @@ struct FantasyPlayerDetailsData: Hashable {
         let teamAttackingStrengthMultiplier: Double
         let opponentDefensiveWeaknessMultiplier: Double
 
+        var fixtureID: Int? = nil
+        var kickoff: String? = nil
+        var shortName: String = ""
         var id: String {
-            "\(gameweek)-\(opponentTeamID ?? -1)-\(isHome ?? false)-\(difficulty ?? -1)-\(isBlank)"
+            fixtureID.map { "fixture-\($0)" } ?? "\(gameweek)-\(opponentTeamID ?? -1)-\(String(describing: isHome))"
         }
     }
 
@@ -2992,15 +3020,44 @@ struct FantasyPlayerDetailsData: Hashable {
         let opponentTeamID: Int
         let opponentTeamName: String
         let wasHome: Bool
-        let points: Int
+        var points: Int
         let starts: Int
-        let minutes: Int
-        let goalsScored: Int
-        let assists: Int
+        var minutes: Int
+        var goalsScored: Int
+        var assists: Int
         let expectedGoals: String
 
+        var source: FantasyElementSummaryHistory? = nil
+        var fixtureID: Int? = nil
+        var shortName: String = ""
+        var homeScore: Int? = nil
+        var awayScore: Int? = nil
+        var liveStatus: String? = nil
+        var beforeKickoff = false
+        var awaitingPoints = false
+        var awaitingMinutes = false
+
+        var scoreLabel: String {
+            beforeKickoff ? "TBC" : awaitingPoints ? "—" : String(points)
+        }
+
+        var formLabel: String {
+            beforeKickoff || awaitingPoints ? scoreLabel : scoreLabel + (points == 1 ? " pt" : " pts")
+        }
+
+        var appearancePoints: Int? {
+            beforeKickoff || awaitingMinutes ? nil : FantasyPlayerDetailsBuilder.appearancePoints(for: minutes)
+        }
+
         var id: String {
-            "\(gameweek)-\(opponentTeamID)-\(wasHome)-\(points)-\(minutes)"
+            fixtureID.map { "fixture-\($0)" } ?? "\(gameweek)-\(opponentTeamID)-\(wasHome)"
+        }
+
+        var result: String {
+            guard let homeScore, let awayScore else { return liveStatus ?? "—" }
+            let (us, them) = wasHome ? (homeScore, awayScore) : (awayScore, homeScore)
+            let status = liveStatus ?? (us == them ? "D" : us > them ? "W" : "L")
+            return "\(status) \(us)–\(them)"
         }
     }
 
@@ -3038,8 +3095,54 @@ struct FantasyPlayerDetailsData: Hashable {
     let metrics: [Metric]
     let latestPointsBreakdown: [PointsBreakdownItem]
     let formItems: [FormItem]
-    let upcomingFixtures: [UpcomingFixture]
-    let historyRows: [HistoryRow]
+    var upcomingFixtures: [UpcomingFixture]
+    var historyRows: [HistoryRow]
+
+    // Older servers only supply points and kickoff. Never mix in a non-FPL appearance.
+    func including(_ live: PlayerLiveMatch?) -> Self {
+        guard let live, let match = live.match, match.isInProgress || match.isFinished else { return self }
+        var result = self
+        func matches(_ id: Int?, _ kickoff: String?) -> Bool {
+            if let fixture = live.fpl_fixture_id { return fixture == id }
+            guard live.fpl_points != nil, let kickoff, let start = match.kickoffAt else { return false }
+            return kickoff.prefix(19) == start.prefix(19)
+        }
+        let scheduled = upcomingFixtures.filter { matches($0.fixtureID, $0.kickoff) }
+        let played = historyRows.filter { matches($0.fixtureID, $0.source?.kickoffTime) }
+        guard played.count <= 1, scheduled.count <= 1 else { return self }
+        var row: HistoryRow
+        if let existing = played.first {
+            row = existing
+        } else if let fixture = scheduled.first, let opponent = fixture.opponentTeamID {
+            row = HistoryRow(gameweek: fixture.gameweek, opponentTeamID: opponent,
+                opponentTeamName: fixture.opponentTeamName, wasHome: fixture.isHome == true,
+                points: 0, starts: 0, minutes: 0, goalsScored: 0, assists: 0, expectedGoals: "—",
+                fixtureID: fixture.fixtureID, shortName: fixture.shortName, awaitingPoints: live.fpl_points == nil)
+        } else { return self }
+        row.liveStatus = match.isFinished ? nil : (match.scoreStatus == "HT" ? "HT" : "Live")
+        row.homeScore = match.homeScore ?? row.homeScore
+        row.awayScore = match.awayScore ?? row.awayScore
+        if row.beforeKickoff {
+            row.awaitingPoints = live.fpl_points == nil
+            row.awaitingMinutes = live.stats?.minutesPlayed == nil
+            row.beforeKickoff = false
+        } else {
+            row.awaitingMinutes = row.source == nil && live.stats?.minutesPlayed == nil
+        }
+        row.points = live.fpl_points ?? row.points
+        if !match.isFinished || row.source == nil || (live.stats?.minutesPlayed ?? 0) > row.minutes {
+            row.minutes = live.stats?.minutesPlayed ?? row.minutes
+            row.goalsScored = live.stats?.goals ?? row.goalsScored
+            row.assists = live.stats?.assists ?? row.assists
+        }
+        result.upcomingFixtures.removeAll { matches($0.fixtureID, $0.kickoff) }
+        if let index = result.historyRows.firstIndex(where: { $0.id == row.id }) {
+            result.historyRows[index] = row
+        } else {
+            result.historyRows.insert(row, at: 0)
+        }
+        return result
+    }
 }
 
 extension FantasyPlayerDetailsData {
@@ -3156,7 +3259,7 @@ enum FantasyExpectedPointsEstimator {
                   }) else {
                 return nil
             }
-            return (fixture, expectedPoints)
+            return (fixture, resolvedFPLProjection(details: details, fixture: fixture) ?? expectedPoints)
         }
 
         guard let anchor = candidates.min(by: {
@@ -3192,11 +3295,14 @@ enum FantasyExpectedPointsEstimator {
         details: FantasyPlayerDetailsData,
         fixture: FantasyPlayerDetailsData.UpcomingFixture
     ) -> Double? {
+        let games = details.upcomingFixtures.filter { !$0.isBlank && $0.gameweek == fixture.gameweek }.count
+            + details.historyRows.filter { $0.gameweek == fixture.gameweek }.count
+        let divisor = Double(max(1, games))
         if fixture.gameweek == details.fplCurrentGameweekID {
-            return details.fplExpectedPointsThisGameweek
+            return details.fplExpectedPointsThisGameweek.map { $0 / divisor }
         }
         if fixture.gameweek == details.fplNextGameweekID {
-            return details.fplExpectedPointsNextGameweek
+            return details.fplExpectedPointsNextGameweek.map { $0 / divisor }
         }
         return nil
     }
@@ -3329,62 +3435,34 @@ enum FantasyPlayerDetailsBuilder {
             appendStatus(news, severity: .warning)
         }
 
-        let fixtureEventIDs = Set(summary.fixtures.compactMap(\.event))
-        let currentGameweekFixtures = summary.fixtures.filter { $0.event == gameweekID }
-        let hasUnfinishedCurrentGameweekFixture = currentGameweekFixtures.contains { $0.finished != true }
+        let playedIDs = Set(sortedHistory.compactMap(\.fixtureID))
+        let scheduled = summary.fixtures.filter { $0.finished != true && !playedIDs.contains($0.fixtureID ?? -1) }
+        let fixtureEventIDs = Set(scheduled.compactMap(\.event))
+        let hasUnfinishedCurrentGameweekFixture = fixtureEventIDs.contains(gameweekID)
         let fixturesStartGameweek = hasUnfinishedCurrentGameweekFixture ? gameweekID : (gameweekID + 1)
         let upcomingGameweekRange = fixturesStartGameweek...(fixturesStartGameweek + 4)
-        if let firstBlankGameweek = upcomingGameweekRange.first(where: { !fixtureEventIDs.contains($0) }) {
+        let lastWeek = fixtureEventIDs.max() ?? 0
+        if let firstBlankGameweek = upcomingGameweekRange.first(where: { $0 <= lastWeek && !fixtureEventIDs.contains($0) }) {
             appendStatus(
                 "This player currently has no Premier League fixture in Gameweek \(firstBlankGameweek).",
                 severity: .info
             )
         }
 
-        let upcomingCandidates: [FantasyElementSummaryFixture] = summary.fixtures
-            .filter { fixture in
-                guard let event = fixture.event else { return false }
-                if event < fixturesStartGameweek { return false }
-                if fixture.finished == true { return false }
-                return true
-            }
+        let upcomingCandidates: [FantasyElementSummaryFixture] = scheduled
             .sorted { lhs, rhs in
                 let leftEvent = lhs.event ?? Int.max
                 let rightEvent = rhs.event ?? Int.max
                 if leftEvent != rightEvent {
                     return leftEvent < rightEvent
                 }
-                return (lhs.kickoffTime ?? "") < (rhs.kickoffTime ?? "")
+                return (lhs.kickoffTime ?? "~") < (rhs.kickoffTime ?? "~")
             }
 
-        let upcomingByGameweek: [Int: FantasyElementSummaryFixture] = Dictionary(
-            upcomingCandidates.compactMap { fixture in
-                guard let event = fixture.event else { return nil }
-                return (event, fixture)
-            },
-            uniquingKeysWith: { first, _ in first }
-        )
-        let upcoming: [FantasyPlayerDetailsData.UpcomingFixture] = upcomingGameweekRange.map { gw in
-            guard
-                let fixture = upcomingByGameweek[gw],
-                let resolvedOpponentTeam = resolveOpponentTeamID(
-                    fixture: fixture,
-                    playerTeamID: element.team
-                )
-            else {
-                return FantasyPlayerDetailsData.UpcomingFixture(
-                    gameweek: gw,
-                    opponentTeamID: nil,
-                    opponentTeamName: "No game",
-                    isHome: nil,
-                    difficulty: nil,
-                    isBlank: true,
-                    teamAttackingStrengthMultiplier: 1.0,
-                    opponentDefensiveWeaknessMultiplier: 1.0
-                )
-            }
-
-            let isHome = fixture.isHome ?? true
+        var upcoming = upcomingCandidates.compactMap { fixture -> FantasyPlayerDetailsData.UpcomingFixture? in
+            guard let resolvedOpponentTeam = resolveOpponentTeamID(fixture: fixture, playerTeamID: element.team)
+            else { return nil }
+            let isHome = fixture.isHome ?? (fixture.teamH == element.team)
             let playerTeam = teamsByID[element.team]
             let opponentTeam = teamsByID[resolvedOpponentTeam]
             let playerAttack = isHome
@@ -3397,11 +3475,11 @@ enum FantasyPlayerDetailsBuilder {
             let defenceAverage = isHome ? averageDefenceAway : averageDefenceHome
 
             return FantasyPlayerDetailsData.UpcomingFixture(
-                gameweek: gw,
+                gameweek: fixture.event ?? 0,
                 opponentTeamID: resolvedOpponentTeam,
                 opponentTeamName: teamsByID[resolvedOpponentTeam]?.name ?? "Unknown",
                 isHome: isHome,
-                difficulty: fixture.difficulty ?? 3,
+                difficulty: fixture.difficulty,
                 isBlank: false,
                 teamAttackingStrengthMultiplier: normalizedStrength(
                     value: playerAttack,
@@ -3412,8 +3490,16 @@ enum FantasyPlayerDetailsBuilder {
                     value: opponentDefence,
                     average: defenceAverage,
                     inverted: true
-                )
+                ),
+                fixtureID: fixture.fixtureID, kickoff: fixture.kickoffTime, shortName: opponentTeam?.shortName ?? ""
             )
+        }
+        // Keep known blanks in the detailed schedule without inventing weeks after the season.
+        for gw in upcomingGameweekRange where gw <= lastWeek && !fixtureEventIDs.contains(gw) {
+            let blank = FantasyPlayerDetailsData.UpcomingFixture(gameweek: gw, opponentTeamID: nil,
+                opponentTeamName: "No game", isHome: nil, difficulty: nil, isBlank: true,
+                teamAttackingStrengthMultiplier: 1, opponentDefensiveWeaknessMultiplier: 1)
+            upcoming.insert(blank, at: upcoming.firstIndex { $0.gameweek > gw || $0.gameweek == 0 } ?? upcoming.endIndex)
         }
 
         let metrics: [FantasyPlayerDetailsData.Metric] = [
@@ -3482,7 +3568,7 @@ enum FantasyPlayerDetailsBuilder {
             )
         }
 
-        let historyRows = Array(sortedHistory.prefix(10)).map { row in
+        let historyRows = sortedHistory.map { row in
             FantasyPlayerDetailsData.HistoryRow(
                 gameweek: row.round,
                 opponentTeamID: row.opponentTeam,
@@ -3493,7 +3579,12 @@ enum FantasyPlayerDetailsBuilder {
                 minutes: row.minutes,
                 goalsScored: row.goalsScored,
                 assists: row.assists,
-                expectedGoals: formatDecimalString(row.expectedGoals)
+                expectedGoals: formatDecimalString(row.expectedGoals),
+                source: row, fixtureID: row.fixtureID, shortName: teamsByID[row.opponentTeam]?.shortName ?? "",
+                homeScore: row.homeScore, awayScore: row.awayScore,
+                // FPL publishes zero-filled history rows as soon as the gameweek opens.
+                beforeKickoff: row.totalPoints == 0 && row.minutes == 0 && row.homeScore == nil && row.awayScore == nil &&
+                    (FantasyFixtureLiveStateResolver.parseISO8601Date(row.kickoffTime) ?? .distantPast) > Date()
             )
         }
 
@@ -3681,9 +3772,9 @@ enum FantasyPlayerDetailsBuilder {
         return detailedItems
     }
 
-    private static func appearancePoints(for minutes: Int) -> Int {
+    nonisolated static func appearancePoints(for minutes: Int) -> Int {
         if minutes <= 0 { return 0 }
-        return minutes > 60 ? 2 : 1
+        return minutes >= 60 ? 2 : 1
     }
 
     private static func goalPointsPerGoal(for positionType: FantasyPositionType?) -> Int {
@@ -3764,7 +3855,7 @@ enum FantasyFixtureLiveStateResolver {
         return now.timeIntervalSince(kickoff) < assumedMatchDuration
     }
 
-    private nonisolated static func parseISO8601Date(_ value: String?) -> Date? {
+    fileprivate nonisolated static func parseISO8601Date(_ value: String?) -> Date? {
         guard let value else { return nil }
 
         let fractional = ISO8601DateFormatter()
@@ -3787,6 +3878,7 @@ enum FantasySquadBuilder {
         fixtures: [FantasyFixture],
         seasonFixtures: [FantasyFixture],
         bootstrap: FantasyBootstrapLookup,
+        calculateWithoutEntry: Bool = false,
         now: Date = Date()
     ) -> FantasySquadDisplayData {
         let livePointsByElementID = Dictionary(
@@ -4283,7 +4375,8 @@ enum FantasySquadBuilder {
         var estimatedCurrentScore = picksResponse.entryHistory.points
         var scoreCalculationRulesApplied: [String] = []
 
-        if isEstimatedScore {
+        // Scout has no official entry history, including after FPL finalises a week.
+        if isEstimatedScore || calculateWithoutEntry {
             var runningEstimatedTotal = computedAppliedPointsTotal
 
             let contributions = FantasyAutoSubResolver.resolve(
@@ -4345,7 +4438,7 @@ enum FantasySquadBuilder {
             gameweekTitle: resolvedGameweekTitle,
             deadlineGameweekID: resolvedDeadline?.id,
             deadlineTime: resolvedDeadline?.deadlineTime,
-            totalPoints: picksResponse.entryHistory.points,
+            totalPoints: calculateWithoutEntry ? estimatedCurrentScore : picksResponse.entryHistory.points,
             seasonTotalPoints: fantasySeasonTotalPoints(
                 reportedSeasonPoints: picksResponse.entryHistory.totalPoints,
                 reportedCurrentGameweekPoints: picksResponse.entryHistory.points,

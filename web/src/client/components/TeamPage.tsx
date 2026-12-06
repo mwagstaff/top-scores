@@ -1,3 +1,4 @@
+import { useEscapeDismiss } from "../escape";
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { loadTeam, cachedTeam, watchTeam, teamNameKey, type TeamData } from '../teamData';
@@ -12,6 +13,7 @@ function Form({ values }: { values: string[] }) {
 }
 function TeamMatches({ title, matches, results = false, tables, loading }: { loading?: boolean; title: string; matches: Match[]; results?: boolean; tables: LeagueTable[] }) {
   const [expanded, setExpanded] = useState(false);
+  useEscapeDismiss(expanded && matches.length > 5, () => setExpanded(false));
   return <section className="team-section"><h2>{title}</h2>{!matches.length && <p>{loading ? `Loading ${title.toLowerCase()}…` : `No ${title.toLowerCase()} available.`}</p>}{(expanded ? matches : matches.slice(0, 5)).map(match => <div key={match.id}><div className="team-fixture-meta"><span>{dateLabel(match.date)}</span><Link to={competitionPath(match.league)}>{match.league}</Link></div><div className="team-match-form">{[match.homeTeam, match.awayTeam].map(team => { const league = tables.find(table => table.leagueName === match.league); const row = [...(league?.rows || []), ...(league?.groups.flatMap(group => group.rows) || [])].find(row => teamNameKey(row.team) === teamNameKey(team)); return <span key={team}>{row && <><span>{row.position} · </span><Form values={row.form} /></>}</span>; })}</div><FixtureRow match={match} showBroadcast={!results} /></div>)}{matches.length > 5 && <button className="load-more" onClick={() => setExpanded(!expanded)}>{expanded ? 'Show fewer' : `View all (${matches.length})`}</button>}</section>;
 }
 export default function TeamPage() {
@@ -49,6 +51,7 @@ export default function TeamPage() {
 
 function ManagerCareer({ id }: { id: string }) {
   const [open, setOpen] = useState(false);
+  useEscapeDismiss(open, () => setOpen(false));
   const [career, setCareer] = useState<{ team_name: string; date_from: string; date_to?: string; matches: number; wins: number; draws: number; losses: number; win_pct: number }[]>();
   const [error, setError] = useState(false);
   useEffect(() => {

@@ -18,6 +18,7 @@
     "migrate:redis-to-mongo": "node scripts/migrate_redis_to_mongo.js",
     "test-harness": "node -e \"console.log('Start the main API server with npm start, then open http://localhost:3000/admin/harness')\"",
     "live-activity:harness": "./live_activity_test_harness.sh",
+    "scout:shadow": "node scout/study/shadow.js",
     "scout:backtest": "node scout/backtest.js",
     "test:reference": "node --test reference_*.test.js fetch_bsd_catalogue.test.js"
   },

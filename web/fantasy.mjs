@@ -1,8 +1,20 @@
+import { projectedFixtures } from "./fixture-projections.mjs";
 import maintenance from './server-shared/fpl_maintenance.cjs';
 import { preferUpcoming } from './pitch-week.mjs';
 import scoring from './server-shared/fantasy_public_score.cjs';
 
-export function createFantasyService(fetcher = fetch) {
+function addFixturePoints(score, live) {
+  const livePlayers = new Map(live.elements.map(player => [player.id, player]));
+  for (const player of score.players) {
+    const explain = livePlayers.get(player.id)?.explain || [];
+    player.redCardFixtures = explain.filter(({ stats }) => stats.some(stat => stat.identifier === 'red_cards' && stat.value > 0)).map(row => row.fixture);
+    player.fixturePoints = Object.fromEntries(explain.map(({ fixture, stats }) =>
+      [fixture, stats.reduce((sum, stat) => sum + stat.points, 0)]));
+  }
+}
+
+export function createFantasyService(fetcher = fetch, apiBaseUrl) {
+  const selections = new Map();
   const cache = new Map(), pending = new Map();
   const updates = maintenance.createMaintenance(() => cache.clear());
   // Bounded public cache. Never forward browser cookies or accept arbitrary URLs.
@@ -58,6 +70,28 @@ export function createFantasyService(fetcher = fetch) {
       return { manager, gw, updated, deadline: next.deadline_time, players, chip: team.active,
         value: players.reduce((sum,p) => sum + p.now_cost, 0) };
     },
+    async scout(gw) {
+      const bootstrap = await get('bootstrap-static/', 300_000);
+      const event = bootstrap.events.find(e => e.id === gw);
+      if (!event || !(Date.parse(event.deadline_time) <= Date.now())) return null;
+      const key = event.deadline_time;
+      let team = selections.get(key);
+      if (!team) {
+        const response = await fetcher(`${apiBaseUrl}/fantasy/scout/pitch/${gw}`, { signal: AbortSignal.timeout(5000) });
+        if (!response.ok) throw new Error('Scout unavailable');
+        team = await response.json();
+        if (!team || team.gw !== gw || Date.parse(team.deadline) !== Date.parse(key)) return null;
+        selections.set(key, team);
+      }
+      const [live, fixtures] = await Promise.all([get(`event/${gw}/live/`), get(`fixtures/?event=${gw}`)]);
+      const picks = { picks: team.ids.map((element, i) => ({
+        element, position: i + 1, is_captain: element === team.captain, is_vice_captain: element === team.vice,
+      })) };
+      // A virtual entry never receives official multipliers, even after settlement.
+      const score = scoring.scorePublicSquad({ bootstrap, picks, live, fixtures, event, calculateWithoutEntry: true });
+      addFixturePoints(score, live);
+      return { ...score, gw, value: team.cost };
+    },
     async squad(entry, requestedEvent) {
       const [bootstrap, profile] = await Promise.all([get('bootstrap-static/', 300_000), get(`entry/${entry}/`, 60_000)]);
       const published = bootstrap.events.filter(e => Date.parse(e.deadline_time) <= Date.now());
@@ -79,13 +113,7 @@ export function createFantasyService(fetcher = fetch) {
       const compactEvent = ({ id, name, deadline_time, data_checked, average_entry_score, highest_score }) => ({ id, name, deadline_time, data_checked, average_entry_score, highest_score });
       const { id, name, player_first_name, player_last_name, summary_overall_points, summary_overall_rank, club_badge_src } = profile;
       const score = scoring.scorePublicSquad({ bootstrap, picks, live, fixtures, event });
-      const livePlayers = new Map(live.elements.map(player => [player.id, player]));
-      for (const player of score.players) {
-        const explain = livePlayers.get(player.id)?.explain || [];
-        player.redCardFixtures = explain.filter(({ stats }) => stats.some(stat => stat.identifier === 'red_cards' && stat.value > 0)).map(row => row.fixture);
-        player.fixturePoints = Object.fromEntries(explain.map(({ fixture, stats }) =>
-          [fixture, stats.reduce((sum, stat) => sum + stat.points, 0)]));
-      }
+      addFixturePoints(score, live);
       return { previousTotal, profile: { id, name, player_first_name, player_last_name, summary_overall_points, summary_overall_rank, club_badge_src,
           leagues: { classic: (profile.leagues?.classic || []).map(({ id, name, entry_rank, entry_last_rank, league_type }) => ({ id, name, entry_rank, entry_last_rank, league_type })) } },
         started: fixtures.some(f => f.started || f.finished || f.finished_provisional),
@@ -105,13 +133,13 @@ export function createFantasyService(fetcher = fetch) {
       const player = bootstrap.elements.find(p => p.id === id);
       if (!player) { const error = new Error('Player not found.'); error.status = 404; throw error; }
       const alternatives = bootstrap.elements.filter(p => p.element_type === player.element_type && p.id !== id).map(scoring.publicPlayer);
-      return { player: scoring.publicPlayer(player), ...summary, teams: bootstrap.teams.map(({ id, name, short_name }) => ({ id, name, short_name })), alternatives };
+      return { player: scoring.publicPlayer(player), ...summary, fixtures: projectedFixtures(bootstrap, player, summary), teams: bootstrap.teams.map(({ id, name, short_name }) => ({ id, name, short_name })), alternatives };
     },
   };
 }
 
-export function registerFantasy(app) {
-  const service = createFantasyService();
+export function registerFantasy(app, apiBaseUrl) {
+  const service = createFantasyService(fetch, apiBaseUrl);
   const positive = value => /^\d{1,9}$/.test(String(value || '')) && Number(value) > 0;
   const route = (pattern, work) => app.get(pattern, async (req, res) => {
     if (Object.values(req.params).some(value => !positive(value)) ||
@@ -126,6 +154,7 @@ export function registerFantasy(app) {
       code: error.code === 'fantasy_game_updating' ? error.code : undefined,
     }); }
   });
+  route('/api/fpl/scout/:gw', req => service.scout(Number(req.params.gw)));
   route('/api/fpl/entry/:id', req => service.squad(Number(req.params.id), Number(req.query.event) || undefined));
   route('/api/fpl/profile/:id', req => service.get(`entry/${req.params.id}/`, 60_000));
   route('/api/fpl/league/:id', req => service.get(`leagues-classic/${req.params.id}/standings/?page_standings=${Number(req.query.page) || 1}`, 60_000));

@@ -44,6 +44,17 @@ struct FantasyCurrentScoreRefreshTests {
         #expect(!haaland.hasUpcomingFixtureThisGameweek)
         #expect(haaland.gameweekScoreState == .completed)
         #expect(squad.scorePhase == .provisional)
+
+        // A locked Scout squad has no official entry total when the week settles.
+        let finalWeek = FantasyGameweek(id: 9, name: nil, isCurrent: true, isNext: false,
+                                        finished: true, dataChecked: true, deadlineTime: nil)
+        let scout = FantasySquadBuilder.build(
+            gameweek: finalWeek, picksResponse: picks, liveResponse: refreshed.liveResponse,
+            fixtures: refreshed.fixtures, seasonFixtures: refreshed.fixtures, bootstrap: bootstrap,
+            calculateWithoutEntry: true, now: now
+        )
+        #expect(scout.scorePhase == .final)
+        #expect(scout.resolvedCurrentScore == 4)
     }
 
     @Test func fixtureFailureDoesNotPublishPartialScoreSnapshot() async throws {

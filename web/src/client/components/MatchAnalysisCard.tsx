@@ -1,3 +1,4 @@
+import { useEscapeDismiss } from "../escape";
 import { useState } from "react";
 import { MatchMomentumCard } from "./MatchMomentumCard";
 import { momentumColors, type MatchMomentum } from "../momentum";
@@ -19,6 +20,7 @@ export function MatchAnalysisCard({ momentum, stats, homeTeam, awayTeam, isLive,
   const summary = summaryStats(stats);
   const hasExtra = period?.rows.some(r => !r.headline) && period.rows.some(r => r.headline);
   const rows = period?.rows.filter(r => expanded || r.headline) ?? [];
+  useEscapeDismiss(showingStats && !!hasExtra && expanded, () => setExpanded(false));
   // Thin coverage can contain only secondary counters; don't hide useful data.
   const visibleRows = rows.length ? rows : period?.rows ?? [];
   const updated = Date.parse(stats?.updated_at ?? "");

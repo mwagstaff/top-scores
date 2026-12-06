@@ -1,3 +1,4 @@
+import { retainKickoffUpdate } from "./matchState";
 import { normalizeMatch } from "./api";
 import type { Match, MatchesPayload } from "./types";
 import { initialSeed } from "./bootstrap";
@@ -125,11 +126,12 @@ export async function loadDay(
         hasMore = more.headers.get("X-Has-More") === "true" && items.length > 0;
       }
     }
-    const oldMatches = new Map(
-      previous?.matches.map((match) => [match.id, match]),
-    );
-    const matches = raw.map(normalizeMatch).map((match) => {
-      const old = oldMatches.get(match.id);
+    // A filtered view can replace the unfiltered server list on first load.
+    const prior = previous ?? cachedDay(date);
+    const oldMatches = new Map(prior?.matches.map(match => [match.id, match]));
+    const matches = raw.map(normalizeMatch).map((incoming) => {
+      const old = oldMatches.get(incoming.id);
+      const match = retainKickoffUpdate(incoming, old);
       return old && JSON.stringify(old) === JSON.stringify(match) ? old : match;
     });
     const combined =

@@ -5,7 +5,7 @@ import Observation
 @MainActor @Observable final class ScoutStore {
   var data: ScoutSnapshot?
   var archive: ScoutSnapshot?
-  var history: [ScoutHistory.Row] = []
+  var history: ScoutHistory?
   var scores: [String: Int] = [:]
   var request = ScoutRequest()
   var plan: ScoutPlan?
@@ -160,7 +160,15 @@ import Observation
     }
     do {
       let previous: ScoutHistory = try await ScoutAPI.fetch(base, "/history")
-      history = previous.rows
+      try Task.checkCancellation()
+      history = previous
+      if let current = archive, let gw = current.weeks.first,
+        let row = previous.rows.first(where: { $0.gw == gw && $0.season == current.season }),
+        current.result == nil, row.score != nil {
+        let updated: ScoutSnapshot = try await ScoutAPI.fetch(base, "/history/\(gw)")
+        try Task.checkCancellation()
+        if archive?.revision == current.revision { archive = updated }
+      }
     } catch {
       if !Task.isCancelled && message.isEmpty {
         message = "Performance history is temporarily unavailable."
@@ -174,6 +182,7 @@ import Observation
     } catch { message = error.localizedDescription }
   }
   func calculate(_ base: String) async {
+    guard data?.hasForecast == true else { return }
     let input = request
     if input == completed, plan != nil, planError.isEmpty {
       calculating = false

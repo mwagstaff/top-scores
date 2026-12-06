@@ -1,3 +1,4 @@
+import { EscapeDetails } from "../escape";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { homeStadiums, loadStadiumCatalog, randomStadium, requiresPhotoCredit, selectStadium, type StadiumAsset } from "../stadium";
@@ -57,10 +58,10 @@ export function StadiumBackdrop({ teamName, teamId, selectionKey, ready = true, 
 
     </div>, document.body)}
       {active && requiresPhotoCredit(active) && (
-        <details className="artwork-credit">
+        <EscapeDetails className="artwork-credit">
           <summary aria-label="Stadium image credit">Photo credit</summary>
           <p>{active.stadium && <strong>{active.stadium}. </strong>}{active.credit?.attribution}</p>
-        </details>
+        </EscapeDetails>
       )}
   </>;
 }

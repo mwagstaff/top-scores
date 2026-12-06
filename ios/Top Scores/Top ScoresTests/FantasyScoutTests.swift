@@ -6,6 +6,25 @@ import XCTest
 @testable import Top_Scores
 
 struct FantasyScoutTests {
+  @Test func lockedPitchUsesOnlyMatchingDeadlineAndKeepsBenchOrder() throws {
+    let team = ScoutPitchSelection(gw: 14, deadline: "2026-12-05T11:00:00.000Z",
+                                   ids: Array(1...15), captain: 9, vice: 4, cost: 998)
+    func week(_ year: Int) -> FantasyGameweek {
+      FantasyGameweek(id: 14, name: nil, isCurrent: true, isNext: false, finished: false,
+                      deadlineTime: "\(year)-12-05T11:00:00Z")
+    }
+    #expect(team.picks(for: week(2025)) == nil)
+    let picks = try #require(team.picks(for: week(2026)))
+    #expect(picks.picks[8].multiplier == 2)
+    #expect(picks.picks[3].isViceCaptain)
+    #expect(picks.picks.suffix(4).map(\.element) == [12, 13, 14, 15])
+    #expect(picks.picks.suffix(4).allSatisfy { $0.multiplier == 0 })
+    #expect(picks.entryHistory.teamValue == 998)
+    #expect(ScoutPitchSelection.comparison(own: 9, scout: 16) == "The Scout leads you by 7 points")
+    #expect(ScoutPitchSelection.comparison(own: 1, scout: 0) == "You lead the Scout by 1 point")
+    #expect(ScoutPitchSelection.comparison(own: -1, scout: -1) == "You and the Scout are level")
+  }
+
   @MainActor @Test func friendlyAvailability() {
     #expect(scoutPlayLabel(1) == "Almost certain to play")
     #expect(scoutPlayLabel(0) == "Not expected to play")
@@ -87,6 +106,92 @@ struct FantasyScoutTests {
 }
 
 final class ScoutRenderingTests: XCTestCase {
+  @MainActor func testShortScoutScreenSupportsPullToRefresh() async throws {
+    let store = ScoutStore()
+    let host = UIHostingController(rootView: NavigationStack {
+      FantasyScoutView(base: "http://127.0.0.1:1", manager: nil, store: store)
+    })
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    window.rootViewController = host
+    window.isHidden = false
+    defer { window.isHidden = true }
+    func refreshScroll(_ view: UIView) -> UIScrollView? {
+      if let scroll = view as? UIScrollView, scroll.refreshControl != nil { return scroll }
+      for child in view.subviews {
+        if let scroll = refreshScroll(child) { return scroll }
+      }
+      return nil
+    }
+    for _ in 0..<30 where refreshScroll(host.view) == nil {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    let scroll = try XCTUnwrap(refreshScroll(host.view))
+    XCTAssertTrue(scroll.alwaysBounceVertical)
+    let control = try XCTUnwrap(scroll.refreshControl)
+    control.beginRefreshing()
+    control.sendActions(for: .valueChanged)
+    for _ in 0..<40 where store.message.isEmpty {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    // The deliberately closed loopback port proves the refresh reached the store.
+    XCTAssertFalse(store.message.isEmpty)
+  }
+
+  @MainActor func testExpertComparisonsAndLegacyHistory() throws {
+    let json = #"""
+      {"rows":[{"season":"2026","gw":14,"projected":61,"score":63,"experts":{
+        "FFScout":{"scout":44,"expert":0,"retrospective":true},"PL":{"retrospective":false}}}],
+       "expertTotals":{"FFScout":{"weeks":1,"scout":44,"expert":0,"retrospective":1}}}
+      """#
+    let history = try JSONDecoder().decode(ScoutHistory.self, from: Data(json.utf8))
+    let weekly = try XCTUnwrap(history.rows.first?.experts)
+    XCTAssertEqual(weekly["FFScout"]?.expert, 0)
+    XCTAssertNil(weekly["PL"]?.expert)
+    XCTAssertEqual(history.expertTotals?["FFScout"]?.weeks, 1)
+    let old = #"{"rows":[{"season":"2026","gw":14,"projected":61}]}"#
+    XCTAssertNil(try JSONDecoder().decode(ScoutHistory.self, from: Data(old.utf8)).expertTotals)
+    for size in [DynamicTypeSize.large, .accessibility2] {
+      let view = VStack {
+        ScoutExpertScores(totals: history.expertTotals)
+        Divider()
+        ScoutExpertScores(weekly: weekly)
+      }.padding().frame(width: 320).background(Color(uiColor: .systemBackground))
+        .environment(\.colorScheme, size.isAccessibilitySize ? .dark : .light)
+        .environment(\.dynamicTypeSize, size)
+      let image = try XCTUnwrap(ImageRenderer(content: view).uiImage)
+      XCTAssertEqual(image.size.width, 320, accuracy: 1)
+      let attachment = XCTAttachment(image: image)
+      attachment.name = "Expert comparisons \(size)"
+      attachment.lifetime = .keepAlways
+      add(attachment)
+    }
+  }
+
+  @MainActor func testWaitingArtworkAndDynamicType() throws {
+    XCTAssertNotNil(UIImage(named: "scout-stands"))
+    for size in [DynamicTypeSize.large, .accessibility2] {
+      let view = ScoutWaitingView(week: 15).frame(width: 343)
+        .environment(\.dynamicTypeSize, size)
+      let image = try XCTUnwrap(ImageRenderer(content: view).uiImage)
+      XCTAssertEqual(image.size.width, 343, accuracy: 1)
+      XCTAssertGreaterThan(image.size.height, 360)
+      // A bundled PNG can load in UIKit yet be missing from the rendered SwiftUI card.
+      // The top 200 points must contain bright blue artwork above the heading.
+      let card = try XCTUnwrap(CIImage(image: image))
+      let art = CGRect(x: 20, y: card.extent.maxY - 210, width: 303, height: 190)
+      let brightest = card.applyingFilter("CIAreaMaximum", parameters: [kCIInputExtentKey: CIVector(cgRect: art)])
+      var pixel = [UInt8](repeating: 0, count: 4)
+      CIContext().render(brightest, toBitmap: &pixel, rowBytes: 4, bounds: brightest.extent,
+                         format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+      XCTAssertGreaterThan(pixel[2], 180)
+      let attachment = XCTAttachment(image: image)
+      attachment.name = "Waiting \(size)"
+      attachment.lifetime = .keepAlways
+      add(attachment)
+    }
+  }
+
   @MainActor func testCompactPitchAndAccessibleList() throws {
     let positions = [1, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 1, 2, 2, 4]
     let names = [
@@ -113,6 +218,11 @@ final class ScoutRenderingTests: XCTestCase {
       season: "2026", revision: "test", updated: "2026-12-04T12:00:00Z",
       deadline: "2026-12-05T11:00:00Z", weeks: [15], warnings: [], players: players, standard: pick,
       unlimited: pick, result: nil, stale: false)
+    XCTAssertTrue(data.hasForecast)
+    let later = ScoutSnapshot(
+      season: data.season, revision: "later", updated: data.updated, deadline: data.deadline,
+      weeks: [14, 15], warnings: [], players: players, standard: pick, unlimited: pick, result: nil)
+    XCTAssertFalse(later.hasForecast)
     for (size, section) in [
       (DynamicTypeSize.large, nil as String?), (.accessibility2, nil), (.large, "Projected points"),
     ] {

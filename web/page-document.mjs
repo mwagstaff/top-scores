@@ -1,3 +1,12 @@
+import { hasScoutForecast } from "./server-shared/scoutCoverage.mjs";
+import { kickoffState, normalizeKickoffUpdate } from "./server-shared/kickoff.mjs";
+
+function fixtureStatus(match, fallback) {
+  const state = kickoffState({ scoreStatus: match.score_status, kickoffAt: match.kickoff_at,
+    homeScore: match.home_score, awayScore: match.away_score, date: match.date, time: match.time });
+  return state === "Scheduled" ? fallback : state || match.score_status || fallback;
+}
+
 const escape = (value) =>
   String(value ?? "").replace(
     /[&<>"']/g,
@@ -6,6 +15,19 @@ const escape = (value) =>
         char
       ],
   );
+function kickoffNotice(match, summary = false) {
+  const update = normalizeKickoffUpdate(match.kickoff_update);
+  if (!update || !["Delayed", "Postponed"].includes(fixtureStatus(match, ""))) return "";
+  const uk = value => new Date(value).toLocaleString("en-GB", { timeZone: "Europe/London", dateStyle: "medium", timeStyle: "short" });
+  const revised = update.revised_kickoff_at ? `<strong>Revised kick-off · ${uk(update.revised_kickoff_at)} UK</strong> ` : "";
+  if (summary) {
+    const label = revised || (fixtureStatus(match, "") === "Postponed" ? "Postponement details" : "Delay details");
+    return `<a class="kickoff-summary" href="${escape(matchLink(match))}">${label} ›</a>`;
+  }
+  const link = item => `<div><a href="${escape(item.url)}">${escape(item.source)}</a> · ${item.observed ? "Checked " : ""}${uk(item.published_at)} UK</div>`;
+  return `<div class="kickoff-notice">${revised}${update.time_source ? link(update.time_source) : ""}${escape(update.reason)}${link(update)}</div>`;
+}
+
 const todayUK = () =>
   new Intl.DateTimeFormat("en-CA", {
     timeZone: "Europe/London",
@@ -137,7 +159,7 @@ export function createPageRenderer(
         seed = { match, fetchedAt: result.time };
         title = `${match.home_team} v ${match.away_team}`;
         description = `${title}: ${match.league}, ${match.date} at ${match.time} UK. Scores, match updates and UK TV coverage.`;
-        content = `<p><a href="/?date=${escape(match.date)}">← Back to matches</a></p><h1>${escape(title)}</h1><p>${escape(match.league)} · ${escape(match.date)} · ${escape(match.time)} UK</p><h2>${match.home_score != null ? `${escape(match.home_score)} – ${escape(match.away_score)}` : escape(match.time)}</h2><p>${escape(match.score_status || "Upcoming")}</p><h2>Where to watch in the UK</h2><p>${escape(ukChannels(match).join(" · ") || "No UK broadcast confirmed.")}</p>`;
+        content = `<p><a href="/?date=${escape(match.date)}">← Back to matches</a></p><h1>${escape(title)}</h1><p>${escape(match.league)} · ${escape(match.date)} · ${escape(match.time)} UK</p><h2>${match.home_score != null ? `${escape(match.home_score)} – ${escape(match.away_score)}` : escape(match.time)}</h2><p>${escape(fixtureStatus(match, "Upcoming"))}</p>${kickoffNotice(match)}<h2>Where to watch in the UK</h2><p>${escape(ukChannels(match).join(" · ") || "No UK broadcast confirmed.")}</p>`;
       } else {
         title = "Match unavailable";
         content =
@@ -192,7 +214,7 @@ export function createPageRenderer(
             league = match.league;
             content += `<h2><a href="/competitions/${encodeURIComponent(league)}">${escape(league)}</a></h2>`;
           }
-          content += `<a class="server-fixture" href="${escape(matchLink(match))}"><time>${escape(match.score_status || match.time)}</time><strong>${escape(match.home_team)} ${match.home_score != null ? `${escape(match.home_score)} – ${escape(match.away_score)}` : "v"} ${escape(match.away_team)}</strong><span>${escape(ukChannels(match).join(" · "))}</span></a>`;
+          content += `<a class="server-fixture" href="${escape(matchLink(match))}"><time>${escape(fixtureStatus(match, match.time))}</time><strong>${escape(match.home_team)} ${match.home_score != null ? `${escape(match.home_score)} – ${escape(match.away_score)}` : "v"} ${escape(match.away_team)}</strong><span>${escape(ukChannels(match).join(" · "))}</span></a>${kickoffNotice(match, true)}`;
         }
         if (!matches.length)
           content +=
@@ -210,7 +232,8 @@ export function createPageRenderer(
       const result = await rawData("/fantasy/scout");
       if (result.value && Date.parse(result.value.deadline) > Date.now()) {
         const s = result.value;
-        seed = { scout: { ...s, stale: result.stale || s.stale, players: s.players.filter(p => s.standard.ids.includes(p.id)) }, fetchedAt: result.time };
+        // Check the entire round before trimming the hydration seed to the starting squad.
+        seed = { scout: { ...s, hasForecast: hasScoutForecast(s), stale: result.stale || s.stale, players: s.players.filter(p => s.standard.ids.includes(p.id)) }, fetchedAt: result.time };
       }
       content = "<h1>FPL Scout</h1>";
     } else if (url.pathname === "/fpl/settings") {

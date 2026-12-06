@@ -9,6 +9,10 @@ test(
   "Mongo publication, restart, deadline rollover, immutable picks and final scores",
   { skip: !process.env.SCOUT_TEST_MONGO },
   async (t) => {
+    const fs = require("node:fs"), path = require("node:path");
+    const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "scout-history-"));
+    process.env.SCOUT_EVALUATION_DIR = dir;
+    t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
     const uri = new URL(process.env.SCOUT_TEST_MONGO);
     assert.equal(uri.hostname, "127.0.0.1");
     uri.pathname = "/scout_test_" + process.pid;
@@ -107,6 +111,7 @@ test(
       snap.standard.points,
     );
     assert.equal((await request("/history")).value.rows.length, 0);
+    assert.equal((await request("/pitch/:gw", null, { gw: 1 })).value, null);
     first.stop();
     const second = service();
     await second.tick();
@@ -119,9 +124,21 @@ test(
     await second.tick();
     assert.equal((await request()).value.weeks[0], 2);
     const past = (await request("/history/:gw", null, { gw: 1 })).value;
+    const { ids, captain, vice, cost } = snap.standard;
+    assert.deepEqual((await request("/pitch/:gw", null, { gw: 1 })).value,
+      { gw: 1, deadline: snap.deadline, ids, captain, vice, cost });
+    assert.equal((await request("/pitch/:gw", null, { gw: 2 })).value, null);
     assert.equal(past.revision, snap.revision);
     assert.equal(past.result.score, 36);
     assert.equal((await request("/history")).value.rows[0].average, 41);
+    const file = path.join(dir, "results.json");
+    fs.writeFileSync(file, JSON.stringify([{
+      key: [snap.season, 1, snap.revision].join("-"), deadline: snap.deadline,
+      experts: {PL: {selection:{ids:ids.slice(0,11),preDeadline:true}}},
+    }]));
+    const history = (await request("/history")).value;
+    assert.deepEqual(history.rows[0].experts.PL, {scout:33,expert:33,retrospective:false});
+    assert.deepEqual(history.expertTotals.PL, {scout:33,expert:33,weeks:1,retrospective:0});
     assert.ok(await db.collection("fantasy_scout_projections").findOne({ revision: snap.revision }));
   },
 );

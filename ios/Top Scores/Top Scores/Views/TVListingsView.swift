@@ -642,6 +642,9 @@ private struct TVListingTimelineRow: View {
     private var matchCard: some View {
         VStack(spacing: 0) {
             matchButton
+            if let update = match.visibleKickoffUpdate {
+                KickoffUpdateView(update: update).padding(8)
+            }
 
             if let watchabilityIndex = match.watchabilityIndex {
                 Divider()

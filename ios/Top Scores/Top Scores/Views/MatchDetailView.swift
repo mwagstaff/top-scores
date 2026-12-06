@@ -614,7 +614,7 @@ struct MatchDetailView: View {
                 let cached = await MatchDetailsCache.shared.load(for: detailsID)
                 guard !Task.isCancelled else { return }
                 if let cached {
-                    detailedMatch = baseMatch.withDetails(cached)
+                    detailedMatch = baseMatch.withDetails(cached, partialState: true)
                     nextGoal = cached.nextGoal
                     momentum = cached.momentum
                     matchStats = cached.matchStats
@@ -1159,10 +1159,11 @@ struct MatchDetailScoreboardHero: View {
         if let scoreLine = match.scoreLine {
             return scoreLine
         }
-        return match.time
+        return match.visibleKickoffUpdate?.revised?.formatted(date: .omitted, time: .shortened) ?? match.time
     }
 
     private var statusText: String {
+        if match.isPostponed { return "Postponed" }
         if match.penaltyDetailSummaryText != nil {
             return "AET"
         }
@@ -1173,7 +1174,7 @@ struct MatchDetailScoreboardHero: View {
     }
 
     private var metadataText: String {
-        [kickoffText, match.aggregateSummaryText]
+        [match.visibleKickoffUpdate?.revised == nil ? kickoffText : "Originally scheduled · " + kickoffText, match.aggregateSummaryText]
             .compactMap { value in
                 let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return trimmed.isEmpty ? nil : trimmed
@@ -1225,18 +1226,20 @@ struct MatchDetailScoreboardHero: View {
                         .minimumScaleFactor(0.65)
                         .lineLimit(1)
 
-                    if match.isInProgress || match.isFinished {
-                        MatchTimeStatusView(
-                            text: statusText,
-                            isLive: match.isInProgress
-                        )
-                    } else {
-                        Text(statusText)
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.white.opacity(0.82))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.14), in: Capsule())
+                    TimelineView(.explicit(match.delayCheckDates)) { _ in
+                        if match.isInProgress || match.isFinished || match.isPostponed || statusText == "Delayed" {
+                            MatchTimeStatusView(
+                                text: statusText,
+                                isLive: match.isInProgress
+                            )
+                        } else {
+                            Text(statusText)
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white.opacity(0.82))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color.white.opacity(0.14), in: Capsule())
+                        }
                     }
                 }
                 .frame(maxWidth: 134)
@@ -1249,6 +1252,12 @@ struct MatchDetailScoreboardHero: View {
                     goalSummaries: awayGoalSummaries,
                     competition: competitionEntry(for: .away)
                 )
+            }
+
+            if let update = match.visibleKickoffUpdate {
+                KickoffUpdateView(update: update)
+                    .foregroundStyle(.white)
+                    .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
             }
 
             if hasGoalSummaries {
@@ -4352,10 +4361,22 @@ private struct PlayerDetailsSheet: View {
     }
 }
 
+struct PlayerMatchPointsBadge: View {
+    let points: Int
+
+    var body: some View {
+        Text("FPL points \(points)").font(.caption.bold())
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .foregroundStyle(points < 1 ? Color.white : .black)
+            .background(fantasyPointsHeatmapColor(points), in: Capsule())
+    }
+}
+
 struct PlayerLiveMatchHeader<Header: View>: View {
     let playerID: String?
     let apiBaseURL: String
     var fantasy = false
+    var onUpdate: ((PlayerLiveMatch?) -> Void)? = nil
     @ViewBuilder let header: () -> Header
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var preferences: PreferencesStore
@@ -4384,15 +4405,16 @@ struct PlayerLiveMatchHeader<Header: View>: View {
                         live.stats?.assists.map { "Assists \($0)" },
                         live.stats?.saves.flatMap { $0 > 0 ? "Saves \($0)" : nil },
                     ].compactMap { $0 }
+                    if !match.isFinished, let minute = live.substituted_off_at {
+                        Label("Substituted off at \(minute)", systemImage: "arrow.down")
+                            .font(.subheadline.weight(.semibold))
+                    }
                     if !metrics.isEmpty {
                         Text(metrics.joined(separator: " · ")).font(.subheadline.weight(.semibold))
                             .multilineTextAlignment(.center)
                     }
                     if let points = live.fpl_points {
-                        Text("FPL points \(points)").font(.caption.bold())
-                            .padding(.horizontal, 10).padding(.vertical, 4)
-                            .foregroundStyle(points < 1 ? Color.white : .black)
-                            .background(fantasyPointsHeatmapColor(points), in: Capsule())
+                        PlayerMatchPointsBadge(points: points)
                     } else if metrics.isEmpty && !match.isFinished {
                         Text("Waiting for player stats…").font(.footnote).foregroundStyle(.secondary)
                     }
@@ -4409,6 +4431,7 @@ struct PlayerLiveMatchHeader<Header: View>: View {
                 let updated = try? await client.fetchPlayerLiveMatch(playerID: playerID, fantasy: fantasy)
                 guard !Task.isCancelled else { return }
                 live = updated
+                onUpdate?(updated)
                 do { try await Task.sleep(for: .seconds(30)) } catch { return }
             }
         }

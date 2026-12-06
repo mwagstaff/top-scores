@@ -225,8 +225,12 @@ nonisolated struct MatchPerformanceResponse: Decodable, Sendable {
 nonisolated struct PlayerLiveMatch: Decodable, Sendable {
     let match: Match?
     let stats: MatchPlayerStats?
+    let fpl_fixture_id: Int?
     let fpl_points: Int?
     let details_available: Bool?
+    var substituted_off_at: String? = nil
+
+    var livePoints: Int? { match?.isFinished == false ? fpl_points : nil }
 }
 
 nonisolated struct PlayerMatchHistoryResponse: Decodable, Sendable {
@@ -728,6 +732,49 @@ nonisolated struct MatchVenueDetails: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated struct KickoffSource: Codable, Hashable, Sendable {
+    let source: String
+    let url: String
+    let published_at: String
+    let observed: Bool?
+
+    var sourceURL: URL? {
+        guard let link = URL(string: url), link.scheme == "https", link.host != nil else { return nil }
+        return link
+    }
+
+    var published: Date? { Self.date(published_at) }
+
+    static func date(_ value: String) -> Date? {
+        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value)) ??
+            (try? Date.ISO8601FormatStyle().parse(value))
+    }
+}
+
+nonisolated struct KickoffUpdate: Codable, Hashable, Sendable {
+    let reason: String?
+    let source: String
+    let url: String
+    let publishedAt: String
+    let revisedKickoffAt: String?
+
+    let observed: Bool?
+    let timeSource: KickoffSource?
+
+    enum CodingKeys: String, CodingKey {
+        case reason, source, url, observed
+        case publishedAt = "published_at"
+        case revisedKickoffAt = "revised_kickoff_at"
+        case timeSource = "time_source"
+    }
+
+    var attribution: KickoffSource {
+        KickoffSource(source: source, url: url, published_at: publishedAt, observed: observed)
+    }
+
+    var revised: Date? { revisedKickoffAt.flatMap(KickoffSource.date) }
+}
+
 nonisolated struct MatchDetailsPayload: Codable, Hashable, Sendable {
     let nextGoal: NextGoal?
     let momentum: MatchMomentum?
@@ -745,6 +792,7 @@ nonisolated struct MatchDetailsPayload: Codable, Hashable, Sendable {
     let venueID: String?
     let venueDetails: MatchVenueDetails?
     let kickoffAt: String?
+    let kickoffUpdate: KickoffUpdate?
     let lightContext: String?
     let homeShortName: String?
     let awayShortName: String?
@@ -787,6 +835,7 @@ nonisolated struct MatchDetailsPayload: Codable, Hashable, Sendable {
         case venueID = "venue_id"
         case venueDetails = "venue_details"
         case kickoffAt = "kickoff_at"
+        case kickoffUpdate = "kickoff_update"
         case lightContext = "light_context"
         case homeShortName = "home_short_name"
         case awayShortName = "away_short_name"
@@ -831,6 +880,7 @@ nonisolated struct MatchDetailsPayload: Codable, Hashable, Sendable {
         venueID = try container.decodeIfPresent(String.self, forKey: .venueID)
         venueDetails = try container.decodeIfPresent(MatchVenueDetails.self, forKey: .venueDetails)
         kickoffAt = try container.decodeIfPresent(String.self, forKey: .kickoffAt)
+        kickoffUpdate = try? container.decodeIfPresent(KickoffUpdate.self, forKey: .kickoffUpdate)
         lightContext = try container.decodeIfPresent(String.self, forKey: .lightContext)
         homeShortName = try container.decodeIfPresent(String.self, forKey: .homeShortName)
         awayShortName = try container.decodeIfPresent(String.self, forKey: .awayShortName)
@@ -959,6 +1009,7 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
     let venueID: String?
     let venueDetails: MatchVenueDetails?
     let kickoffAt: String?
+    let kickoffUpdate: KickoffUpdate?
     let lightContext: String?
     let homeShortName: String?
     let awayShortName: String?
@@ -1005,6 +1056,7 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
         venueID: String? = nil,
         venueDetails: MatchVenueDetails? = nil,
         kickoffAt: String? = nil,
+        kickoffUpdate: KickoffUpdate? = nil,
         lightContext: String? = nil,
         homeShortName: String? = nil,
         awayShortName: String? = nil,
@@ -1050,6 +1102,7 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
         self.venueID = venueID
         self.venueDetails = venueDetails
         self.kickoffAt = kickoffAt
+        self.kickoffUpdate = kickoffUpdate
         self.lightContext = lightContext
         self.homeShortName = homeShortName
         self.awayShortName = awayShortName
@@ -1369,6 +1422,7 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
             venueID: venueID,
             venueDetails: venueDetails,
             kickoffAt: kickoffAt,
+            kickoffUpdate: kickoffUpdate,
             lightContext: lightContext,
             homeShortName: homeShortName,
             awayShortName: awayShortName,
@@ -1418,6 +1472,7 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
             venueID: venueID,
             venueDetails: venueDetails,
             kickoffAt: kickoffAt,
+            kickoffUpdate: kickoffUpdate,
             lightContext: lightContext,
             homeShortName: homeShortName,
             awayShortName: awayShortName,
@@ -1467,6 +1522,7 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
         venueID = try container.decodeIfPresent(String.self, forKey: .venueID)
         venueDetails = try container.decodeIfPresent(MatchVenueDetails.self, forKey: .venueDetails)
         kickoffAt = try container.decodeIfPresent(String.self, forKey: .kickoffAt)
+        kickoffUpdate = try? container.decodeIfPresent(KickoffUpdate.self, forKey: .kickoffUpdate)
         lightContext = try container.decodeIfPresent(String.self, forKey: .lightContext)
         homeShortName = try container.decodeIfPresent(String.self, forKey: .homeShortName)
         awayShortName = try container.decodeIfPresent(String.self, forKey: .awayShortName)
@@ -1520,6 +1576,7 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
         case venueID = "venue_id"
         case venueDetails = "venue_details"
         case kickoffAt = "kickoff_at"
+        case kickoffUpdate = "kickoff_update"
         case lightContext = "light_context"
         case homeShortName = "home_short_name"
         case awayShortName = "away_short_name"
@@ -1568,6 +1625,7 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
         try container.encodeIfPresent(venueID, forKey: .venueID)
         try container.encodeIfPresent(venueDetails, forKey: .venueDetails)
         try container.encodeIfPresent(kickoffAt, forKey: .kickoffAt)
+        try container.encodeIfPresent(kickoffUpdate, forKey: .kickoffUpdate)
         try container.encodeIfPresent(lightContext, forKey: .lightContext)
         try container.encodeIfPresent(homeShortName, forKey: .homeShortName)
         try container.encodeIfPresent(awayShortName, forKey: .awayShortName)
@@ -1613,6 +1671,7 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
         lhs.venueID == rhs.venueID &&
         lhs.venueDetails == rhs.venueDetails &&
         lhs.kickoffAt == rhs.kickoffAt &&
+        lhs.kickoffUpdate == rhs.kickoffUpdate &&
         lhs.lightContext == rhs.lightContext &&
         lhs.homeShortName == rhs.homeShortName &&
         lhs.awayShortName == rhs.awayShortName &&
@@ -1652,7 +1711,7 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
         lhs.awayTeamId == rhs.awayTeamId
     }
 
-    func withDetails(_ details: MatchDetailsPayload) -> Match {
+    func withDetails(_ details: MatchDetailsPayload, partialState: Bool = false) -> Match {
         guard isCompatible(with: details) else {
             return self
         }
@@ -1668,10 +1727,23 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
             scoreStatus: details.scoreStatus,
             inProgress: details.inProgress
         ) || isPostponedStatus
-        let mergedScoreStatus = MatchStatusFormatter.preferredStatus(
+        // A scoreless generic live flag must not displace a confirmed postponement.
+        let keepPostponed = isPostponed && details.scoreStatus?.uppercased() == "LIVE" &&
+            details.homeScore == nil && details.awayScore == nil
+        let mergedScoreStatus = (keepPostponed || (isPostponedStatus && !hasScore)) ? "POSTPONED" : MatchStatusFormatter.preferredStatus(
             current: scoreStatus,
             incoming: details.scoreStatus
         )
+        // Batch states and cached details can omit the report. A fresh full response owns removals.
+        let sameKickoff = nextDate == date && nextTime == time &&
+            (details.kickoffAt == nil || kickoffAt == nil || details.kickoffAt == kickoffAt)
+        let keepUpdate = partialState && kickoffUpdate != nil && sameKickoff &&
+            MatchStatusFormatter.stabilizedStatus(
+                mergedScoreStatus,
+                kickoff: dateTime,
+                hasScore: details.homeScore != nil || details.awayScore != nil,
+                hasGoals: !details.homeGoalScorers.isEmpty || !details.awayGoalScorers.isEmpty
+            ) == (isPostponed ? "POSTPONED" : "DELAYED")
         // A details payload can lag the list (e.g. a monitor snapshot frozen
         // mid-match): if the list already knows the match finished but details
         // doesn't, details' score is stale too — keep the list's own score
@@ -1689,6 +1761,7 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
             venueID: details.venueID ?? venueID,
             venueDetails: details.venueDetails ?? venueDetails,
             kickoffAt: details.kickoffAt ?? kickoffAt,
+            kickoffUpdate: details.kickoffUpdate ?? (keepUpdate ? kickoffUpdate : nil),
             lightContext: details.lightContext ?? lightContext,
             homeShortName: details.homeShortName ?? homeShortName,
             awayShortName: details.awayShortName ?? awayShortName,
@@ -1709,7 +1782,7 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
             aggregateAwayScore: details.aggregateAwayScore ?? aggregateAwayScore,
             firstLegHomeScore: details.firstLegHomeScore ?? firstLegHomeScore,
             firstLegAwayScore: details.firstLegAwayScore ?? firstLegAwayScore,
-            scoreStatus: isPostponedStatus ? mergedScoreStatus : (shouldClearScores ? nil : mergedScoreStatus),
+            scoreStatus: shouldClearScores && !isPostponedStatus && !keepPostponed ? nil : mergedScoreStatus,
             updatedAt: details.updatedAt ?? updatedAt,
             homeGoalScorers: details.homeGoalScorers,
             awayGoalScorers: details.awayGoalScorers,
@@ -1728,7 +1801,7 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
     }
 
     func withLiveState(_ details: MatchDetailsPayload) -> Match {
-        let refreshed = withDetails(details)
+        let refreshed = withDetails(details, partialState: true)
         guard refreshed != self else { return self }
 
         return Match(
@@ -1741,6 +1814,7 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
             venueID: refreshed.venueID,
             venueDetails: refreshed.venueDetails,
             kickoffAt: refreshed.kickoffAt,
+            kickoffUpdate: refreshed.kickoffUpdate,
             lightContext: refreshed.lightContext,
             homeShortName: refreshed.homeShortName,
             awayShortName: refreshed.awayShortName,
@@ -1829,11 +1903,23 @@ struct Match: Identifiable, Codable, Hashable, Sendable {
         return TeamIdentityStore.shared.matches(matchName, detailsName)
     }
 
+    nonisolated var visibleKickoffUpdate: KickoffUpdate? {
+        guard let kickoffUpdate, kickoffUpdate.attribution.sourceURL != nil,
+              isPostponed || stabilizedScoreStatus() == "DELAYED" else { return nil }
+        return kickoffUpdate
+    }
+
+    nonisolated var delayCheckDates: [Date] {
+        guard !hasScore, let kickoff = dateTime else { return [.distantPast] }
+        return [.distantPast, kickoff.addingTimeInterval(MatchStatusFormatter.delayInterval)]
+    }
+
     nonisolated func stabilizedScoreStatus(now: Date = Date()) -> String? {
         MatchStatusFormatter.stabilizedStatus(
             scoreStatus,
             kickoff: dateTime,
             hasScore: hasScore,
+            hasGoals: !homeGoalScorers.isEmpty || !awayGoalScorers.isEmpty,
             now: now
         )
     }
@@ -2094,6 +2180,7 @@ enum MatchStatusFormatter {
                 .replacingOccurrences(of: "'", with: "")
             return "ET \(minuteValue)'"
         }
+        if status == "DELAYED" { return "Delayed" }
         if status == "POSTPONED" {
             return "Match postponed"
         }
@@ -2233,13 +2320,21 @@ enum MatchStatusFormatter {
         return preferredStatus(current: current, incoming: incoming) == incomingStatus
     }
 
+    nonisolated static let delayInterval: TimeInterval = 15 * 60
+
     nonisolated static func stabilizedStatus(
         _ rawStatus: String?,
         kickoff: Date?,
         hasScore: Bool,
+        hasGoals: Bool = false,
         now: Date = Date()
     ) -> String? {
-        guard let trimmed = canonicalStatus(rawStatus) else { return nil }
+        let status = canonicalStatus(rawStatus)
+        // A generic LIVE flag can be set at scheduled kick-off before play starts.
+        if !hasScore, !hasGoals, let kickoff, ["", "NS", "LIVE", "INPLAY", "0", "0'"].contains(status ?? "") {
+            return now >= kickoff.addingTimeInterval(delayInterval) ? "DELAYED" : nil
+        }
+        guard let trimmed = status else { return nil }
         if let kickoff, kickoff > now, !hasScore, isInProgress(trimmed) {
             return nil
         }

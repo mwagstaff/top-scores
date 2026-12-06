@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for published expert FPL teams
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=2s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -811,6 +811,13 @@ test("getMatchDetailsStatePayload normalizes settled penalty shootouts back to a
   assert.equal(payload.penalty_result, "Leeds United win 4 - 2 on penalties");
 });
 
+test("full and summary refreshes retain the attributed kick-off update", () => {
+  const kickoff_update = { reason: "Pitch inspection", source: "Club", url: "https://example.org/update" };
+  const match = { ...detailsPayload({ score_status: "DELAYED", home_score: null, away_score: null }), kickoff_update };
+  assert.deepEqual(getMatchDetailsStatePayload(match).kickoff_update, kickoff_update);
+  assert.deepEqual(getMatchDetailsSummaryPayload(match).kickoff_update, kickoff_update);
+});
+
 test("getMatchDetailsSummaryPayload omits heavyweight fixture detail fields", () => {
   const payload = getMatchDetailsSummaryPayload({
     ...detailsPayload({

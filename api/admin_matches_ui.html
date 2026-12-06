@@ -614,7 +614,7 @@
     }
 
     function matchCard(match) {
-      const link = mode === "results" ? detailLink(match) : null;
+      const link = detailLink(match);
       if (link) {
         return `<article class="match-card"><a class="match-link" href="${escapeHtml(link)}">${cardContent(match)}</a></article>`;
       }

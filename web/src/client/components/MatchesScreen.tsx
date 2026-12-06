@@ -1,3 +1,4 @@
+import { useEscapeDismiss } from "../escape";
 import { KeyHint, useMatchKeyboard } from "../keyboard";
 import { useEffect, useMemo, useState, useRef } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -99,6 +100,12 @@ export function MatchesScreen({
   );
   const [query, setQuery] = useState<string>(location.state?.restoredMatchQuery || "");
   const [searchOpen, setSearchOpen] = useState(false);
+  const searchToggle = useRef<HTMLButtonElement>(null);
+  useEscapeDismiss(searchOpen, () => {
+    setSearchOpen(false);
+    setQuery("");
+    searchToggle.current?.focus();
+  });
   const searchInput = useRef<HTMLInputElement>(null);
   const [data, setData] = useState(() => ({
     key: `${date}:${dayScope}`,
@@ -540,6 +547,7 @@ export function MatchesScreen({
           </div>
           <div className="match-search-row">
             <button
+              ref={searchToggle}
               className="search-toggle"
               aria-label="Search matches"
               aria-expanded={searchOpen}

@@ -1,5 +1,5 @@
 export interface Team { id: number; name: string; short_name: string }
-export interface Fixture { id: number; event: number; team_h: number; team_a: number; team_h_difficulty: number; team_a_difficulty: number; started: boolean; finished: boolean; finished_provisional: boolean; kickoff_time: string; is_home?: boolean; difficulty?: number }
+export interface Fixture { xp?: number | null; id: number; event: number; team_h: number; team_a: number; team_h_difficulty: number; team_a_difficulty: number; started: boolean; finished: boolean; finished_provisional: boolean; kickoff_time: string; is_home?: boolean; difficulty?: number }
 export interface Player {
   id: number; web_name: string; first_name: string; second_name: string; team: number; element_type: number;
   code: number; now_cost: number; form: string; selected_by_percent: string; points_per_game: string; total_points: number;
@@ -19,7 +19,15 @@ export interface Squad {
 }
 export interface Standing { club_badge_src?: string | null; id: number; entry: number; entry_name: string; player_name: string; rank: number; last_rank: number; event_total: number; total: number }
 export interface LeagueData { league: { id: number; name: string }; standings: { has_next: boolean; page: number; results: Standing[] } }
-export interface PlayerData { player: Player; teams: Team[]; alternatives: Player[]; fixtures: Fixture[]; history: { fixture: number; round: number; opponent_team: number; was_home: boolean; total_points: number; minutes: number; goals_scored: number; assists: number; bonus: number }[] }
+export interface PlayerHistory {
+  fixture: number; round: number; opponent_team: number; was_home: boolean; kickoff_time?: string;
+  team_h_score?: number | null; team_a_score?: number | null;
+  total_points: number; minutes: number; goals_scored: number; assists: number;
+  bonus?: number; starts?: number; clean_sheets?: number; goals_conceded?: number; saves?: number;
+  yellow_cards?: number; red_cards?: number; own_goals?: number; expected_goals?: string;
+  expected_assists?: string; defensive_contribution?: number;
+}
+export interface PlayerData { player: Player; teams: Team[]; alternatives: Player[]; fixtures: Fixture[]; history: PlayerHistory[] }
 export interface Preferences { leagueOrder?: number[]; manager: number | null; rivals: number[]; leagues: { id: number; name: string }[] }
 const key = 'top-scores.web.fpl.v1';
 export function parseFplID(raw: string, kind: 'entry' | 'league' = 'entry'): number | null {

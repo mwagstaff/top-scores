@@ -28,6 +28,8 @@ async function solve(
     offset = 0,
     pricing = team,
     chipWeek = 0,
+    benchWeights = [0.035, 0.085],
+    searchSeconds,
   } = {},
 ) {
   solver ||= require("highs")();
@@ -74,7 +76,7 @@ async function solve(
       const q = p.weekly[w + offset] || { points: 0, play: 0 };
       // Linear incentive for a playable bench. Exact automatic subs and vice
       // fallback are evaluated after solving, for all legal XIs and orders.
-      const bench = active === "bboost" ? 1 : p.pos === 1 ? 0.035 : 0.085;
+      const bench = active === "bboost" ? 1 : benchWeights[p.pos === 1 ? 0 : 1];
       objective.push(
         term(q.points * bench, s(p)),
         term(q.points * (1 - bench), x(p)),
@@ -213,7 +215,7 @@ async function solve(
   ].join("\n");
   const result = highs.solve(lp, {
     output_flag: false,
-    time_limit: weeks > 1 ? 3 : 1.5,
+    time_limit: searchSeconds ?? (weeks > 1 ? 3 : 1.5),
     mip_rel_gap: 0,
     random_seed: 1,
   });

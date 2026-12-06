@@ -396,6 +396,69 @@ struct Top_ScoresTests {
         #expect(coordinator.allowsMatchNavigation)
     }
 
+    @Test func fantasyAppearanceThresholds() {
+        let minutes = [0, 1, 59, 60, 90, 95]
+        #expect(minutes.map { FantasyPlayerDetailsBuilder.appearancePoints(for: $0) } == [0, 1, 1, 2, 2, 2])
+    }
+
+    @Test func fantasyPlayerMatchSchedule() throws {
+        let bootstrap = FantasyBootstrapLookup(updatedAt: nil,
+            elements: [makeFantasyBootstrapElement(id: 1, team: 1, elementType: 2, webName: "Defender")],
+            teams: [FantasyBootstrapTeam(id: 2, name: "Chelsea", shortName: "CHE")],
+            elementTypes: [], events: [])
+        let history = (1...11).map { week in
+            ["fixture": week, "round": week, "opponent_team": 2, "was_home": false,
+             "team_h_score": 2, "team_a_score": 0, "total_points": -1] as [String: Any]
+        }
+        let fixtures = [11,12,13,14,15].map { id in
+            ["id": id, "event": id == 15 ? NSNull() : (id == 14 ? 14 : 12) as Any,
+             "opponent_team": 2, "is_home": true] as [String: Any]
+        }
+        let json = try JSONSerialization.data(withJSONObject: ["history": history, "fixtures": fixtures])
+        let summary = try JSONDecoder().decode(FantasyElementSummaryResponse.self, from: json)
+        let details = try FantasyPlayerDetailsBuilder.build(elementID: 1, gameweekID: 12,
+                                                            bootstrap: bootstrap, summary: summary)
+        #expect(details.historyRows.count == 11)
+        #expect(details.historyRows.first?.result == "L 0–2")
+        #expect(details.historyRows.first?.points == -1)
+        #expect(details.upcomingFixtures.compactMap(\.fixtureID) == [12,13,14,15])
+        #expect(details.upcomingFixtures.filter(\.isBlank).map(\.gameweek) == [13])
+        #expect(details.upcomingFixtures.last?.gameweek == 0)
+        #expect(details.upcomingFixtures.first?.difficulty == nil)
+        // Keep the simulated half-time match inside the live status window.
+        let kickoff = Date().addingTimeInterval(-45 * 60).ISO8601Format()
+        let match = makeMatch(date: String(kickoff.prefix(10)), time: String(kickoff.dropFirst(11).prefix(5)),
+                              homeScore: 1, awayScore: 0, aggregateHomeScore: nil, aggregateAwayScore: nil, scoreStatus: "HT")
+        let update = PlayerLiveMatch(match: match, stats: nil, fpl_fixture_id: 13, fpl_points: 4, details_available: true)
+        #expect(update.livePoints == 4)
+        let incident = Data(#"{"substituted_off_at":"90+3'","fpl_points":6}"#.utf8)
+        let decoded = try JSONDecoder().decode(PlayerLiveMatch.self, from: incident)
+        #expect(decoded.substituted_off_at == "90+3'")
+        #expect(decoded.livePoints == nil)
+        let live = details.including(update)
+        #expect(live.historyRows.first?.id == "fixture-13")
+        #expect(live.historyRows.first?.result == "HT 1–0")
+        #expect(live.historyRows.first?.points == 4)
+        #expect(live.historyRows.first?.appearancePoints == nil)
+        #expect(live.upcomingFixtures.compactMap(\.fixtureID) == [12,14,15])
+        #expect(live.including(update).historyRows.count == 12)
+        #expect(details.including(nil) == details)
+
+        // A fixture can already be in history before kick-off, alongside a genuine zero.
+        var rows = history
+        rows[10].merge(["kickoff_time": Date().addingTimeInterval(86400).ISO8601Format(),
+                        "team_h_score": NSNull(), "team_a_score": NSNull(), "total_points": 0, "minutes": 0]) { _, new in new }
+        rows[9]["total_points"] = 0
+        let pendingJSON = try JSONSerialization.data(withJSONObject: ["history": rows, "fixtures": []])
+        let pending = try FantasyPlayerDetailsBuilder.build(elementID: 1, gameweekID: 11, bootstrap: bootstrap,
+            summary: JSONDecoder().decode(FantasyElementSummaryResponse.self, from: pendingJSON))
+        #expect(pending.historyRows[0].formLabel == "TBC")
+        #expect(pending.historyRows[0].appearancePoints == nil)
+        #expect(pending.historyRows[1].formLabel == "0 pts")
+        let started = PlayerLiveMatch(match: match, stats: nil, fpl_fixture_id: 11, fpl_points: 0, details_available: true)
+        #expect(pending.including(started).historyRows[0].formLabel == "0 pts")
+    }
+
     @Test func fantasyExpectedPoints_usesNearestFPLForecastToModelLaterFixtures() {
         let gw1 = makeUpcomingFixture(gameweek: 1, difficulty: 2)
         let gw2 = makeUpcomingFixture(gameweek: 2, difficulty: 4)
@@ -3437,6 +3500,64 @@ struct Top_ScoresTests {
         #expect(MatchStatusFormatter.parseMatchTimeMinutes("ET 101") == 101)
     }
 
+    @Test func kickoffUpdateSurvivesCachingAndDisappearsWhenPlayStarts() throws {
+        let fixture = makeMatch(homeScore: nil, awayScore: nil, aggregateHomeScore: nil,
+                                aggregateAwayScore: nil, scoreStatus: "DELAYED")
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(fixture)) as? [String: Any])
+        json["kickoff_update"] = ["time_source": ["source": "Club", "url": "https://example.org/update", "published_at": "2026-12-05T15:45:00Z"],
+                                  "reason": "Team coach delayed", "source": "Sky Sports",
+                                  "url": "https://www.skysports.com/football", "published_at": "2026-12-05T12:54:00Z",
+                                  "revised_kickoff_at": "2026-12-05T16:35:00.000Z"] as [String: Any]
+        let match = try JSONDecoder().decode(Match.self, from: JSONSerialization.data(withJSONObject: json))
+        let cached = try JSONDecoder().decode(Match.self, from: JSONEncoder().encode(match))
+        let update = try #require(cached.visibleKickoffUpdate)
+        #expect(update.timeSource?.sourceURL?.host == "example.org")
+        #expect(update.attribution.sourceURL?.host == "www.skysports.com")
+        #expect(update.revised?.ISO8601Format() == "2026-12-05T16:35:00Z")
+        #expect(update.attribution.published != nil)
+        #expect(cached != fixture)
+        json["id"] = fixture.matchDetailsID
+        json["in_progress"] = false
+        let refresh = try JSONDecoder().decode(MatchDetailsPayload.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(fixture.withLiveState(refresh).visibleKickoffUpdate == update)
+        var changed = try #require(json["kickoff_update"] as? [String: Any])
+        changed["revised_kickoff_at"] = "2026-12-05T17:00:00Z"
+        json["kickoff_update"] = changed
+        let revision = try JSONDecoder().decode(MatchDetailsPayload.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(cached.withLiveState(revision).visibleKickoffUpdate?.revisedKickoffAt == "2026-12-05T17:00:00Z")
+        json.removeValue(forKey: "kickoff_update")
+        let partial = try JSONDecoder().decode(MatchDetailsPayload.self, from: JSONSerialization.data(withJSONObject: json))
+        let hydrated = cached.withDetails(partial, partialState: true)
+        #expect(hydrated.visibleKickoffUpdate == update)
+        #expect(hydrated.withLiveState(partial).withLiveState(partial).visibleKickoffUpdate == update)
+        #expect(cached.withDetails(partial).visibleKickoffUpdate == nil)
+
+        json["score_status"] = "1"
+        json["home_score"] = 0
+        json["away_score"] = 0
+        let started = try JSONDecoder().decode(MatchDetailsPayload.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(cached.withLiveState(started).visibleKickoffUpdate == nil)
+        #expect(cached.withScore(home: 0, away: 0, status: "1").visibleKickoffUpdate == nil)
+    }
+
+    @Test func delayedKickoffRequiresNoEvidenceOfPlay() {
+        let kickoff = Date(timeIntervalSince1970: 1_800_000_000)
+        func status(_ raw: String?, _ seconds: Double = 900, scored: Bool = false) -> String? {
+            MatchStatusFormatter.stabilizedStatus(raw, kickoff: kickoff, hasScore: scored,
+                                                  now: kickoff.addingTimeInterval(seconds))
+        }
+        #expect(status("LIVE", 899) == nil)
+        #expect(status("LIVE") == "DELAYED")
+        #expect(status(nil) == "DELAYED")
+        #expect(status("NS", 7200) == "DELAYED")
+        #expect(status("POSTPONED", -60) == "POSTPONED")
+        #expect(status("LIVE", scored: true) == "LIVE")
+        #expect(status("1") == "1")
+        #expect(status("HT") == "HT")
+        #expect(status("FT") == "FT")
+        #expect(status("ABANDONED") == "ABANDONED")
+    }
+
     @Test func stabilizedScoreStatus_clampsOverdueLiveMatchesToFullTime() async throws {
         let match = makeMatch(
             date: "2026-03-07",
@@ -3774,9 +3895,10 @@ struct Top_ScoresTests {
     }
 
     @Test func compactFixtureBroadcast_allowsLogoForLiveFixtures() async throws {
+        let kickoff = liveMatchKickoff()
         let match = Match(
-            date: formattedDate(offsetDays: 0),
-            time: "12:30",
+            date: kickoff.date,
+            time: kickoff.time,
             homeTeam: "Brentford",
             awayTeam: "Fulham",
             league: "Premier League",
@@ -4573,6 +4695,7 @@ struct Top_ScoresTests {
             ]
         )
 
+        #expect(!FantasyLiveScoringEngine.isOnPitch(player: tzolis, lineup: lineup))
         #expect(FantasyLiveScoringEngine.hasBeenSubstitutedOff(player: tzolis, lineup: lineup))
         #expect(
             !FantasyLiveScoringEngine.hasBeenSubstitutedOff(
