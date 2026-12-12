@@ -223,8 +223,8 @@ final class ScoutRenderingTests: XCTestCase {
       season: data.season, revision: "later", updated: data.updated, deadline: data.deadline,
       weeks: [14, 15], warnings: [], players: players, standard: pick, unlimited: pick, result: nil)
     XCTAssertFalse(later.hasForecast)
-    for (size, section) in [
-      (DynamicTypeSize.large, nil as String?), (.accessibility2, nil), (.large, "Projected points"),
+    for (size, section, width) in [
+      (DynamicTypeSize.large, nil as String?, CGFloat(375)), (.accessibility2, nil, 375), (.large, "Projected points", 375), (.large, nil, 1100),
     ] {
       let store = ScoutStore()
       let transfer = ScoutPick(
@@ -236,9 +236,21 @@ final class ScoutRenderingTests: XCTestCase {
         revision: "test", picks: pick, current: pick, best: pick, plans: [transfer], total: 54.2,
         holdTotal: 52, chips: [], warnings: [])
       store.request.team = ScoutTeam(ids: pick.ids, captain: 9, vice: 8)
-      store.selection = "Recommended transfers"
+      store.request.revision = data.revision
+      let row = ScoutAdvice.Row(id:"1",label:"1 transfer",pick:transfer,next:1,extra:0,
+        weekly:[54.2],total:54.2,gain:2,allowed:true)
+      let advice = ScoutAdvice(revision:data.revision,span:1,rows:[row],current:pick,best:pick,
+        pending:nil,suggested:"1",timing:"Hold and reassess",detail:nil,deadline:nil,reason:nil,summary:nil,expiry:19,notes:[])
+      let original = store.adviceInput
+      store.preferences.horizon = 5
+      store.accept(advice,for:original)
+      XCTAssertNil(store.preview)
+      store.accept(advice,for:store.adviceInput)
+      XCTAssertEqual(store.preview?.pick.moves?.first?.incoming,4)
+      store.selection = "With recommendations"
       let view = ScoutBoard(store: store, data: data, archived: false, section: section)
-        .padding(16).frame(width: 375).background(Color.black)
+        .padding(16).frame(width: width)
+        .environment(\.horizontalSizeClass, width > 800 ? .regular : .compact).background(Color.black)
         .environment(\.colorScheme, .dark).environment(\.dynamicTypeSize, size)
       // Host UIKit-backed pickers and toggles so they appear in the attachment.
       let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
@@ -246,7 +258,7 @@ final class ScoutRenderingTests: XCTestCase {
       let controller = UIHostingController(rootView: view)
       controller.safeAreaRegions = []
       controller.overrideUserInterfaceStyle = .dark
-      let bounds = controller.sizeThatFits(in: CGSize(width: 375, height: 9000))
+      let bounds = controller.sizeThatFits(in: CGSize(width: width, height: 9000))
       let window = UIWindow(windowScene: scene)
       window.frame = CGRect(origin: .zero, size: bounds)
       window.rootViewController = controller
@@ -256,15 +268,16 @@ final class ScoutRenderingTests: XCTestCase {
       RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
       let format = UIGraphicsImageRendererFormat()
       format.scale = 1
-      let image = UIGraphicsImageRenderer(size: bounds, format: format).image { _ in
-        controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
+      let image = UIGraphicsImageRenderer(size: bounds, format: format).image { context in
+        // Tall accessibility snapshots can exceed the simulator window backing surface.
+        controller.view.layer.render(in: context.cgContext)
       }
       window.isHidden = true
       previous?.makeKeyAndVisible()
-      XCTAssertEqual(image.size.width, 375, accuracy: 1)
+      XCTAssertEqual(image.size.width, width, accuracy: 1)
       XCTAssertGreaterThan(image.size.height, section == nil ? 600 : 400)
       let attachment = XCTAttachment(image: image)
-      attachment.name = section ?? "Scout \(size)"
+      attachment.name = section ?? "Scout \(size) \(width)"
       attachment.lifetime = .keepAlways
       add(attachment)
     }

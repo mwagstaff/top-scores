@@ -1744,11 +1744,13 @@ struct LeagueTablesResponse: Codable, Hashable, Sendable {
 }
 
 struct TeamRankingEntry: Codable, Hashable, Sendable {
+    let bsdId: String?
     let name: String
     let points: Double?
     let aliases: [String]
 
     enum CodingKeys: String, CodingKey {
+        case bsdId = "BsdId"
         case name = "Name"
         case nameLower = "name"
         case points = "Points"
@@ -1759,7 +1761,8 @@ struct TeamRankingEntry: Codable, Hashable, Sendable {
         case aliasesUpper = "Aliases"
     }
 
-    nonisolated init(name: String, points: Double?, aliases: [String]) {
+    nonisolated init(name: String, points: Double?, aliases: [String], bsdId: String? = nil) {
+        self.bsdId = bsdId
         self.name = name
         self.points = points
         self.aliases = aliases
@@ -1768,6 +1771,7 @@ struct TeamRankingEntry: Codable, Hashable, Sendable {
     nonisolated init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
+        bsdId = try container.decodeIfPresent(String.self, forKey: .bsdId)
         if let primaryName = try container.decodeIfPresent(String.self, forKey: .name) {
             name = primaryName
         } else if let fallbackName = try container.decodeIfPresent(String.self, forKey: .nameLower) {
@@ -1811,6 +1815,7 @@ struct TeamRankingEntry: Codable, Hashable, Sendable {
 
     nonisolated func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(bsdId, forKey: .bsdId)
         try container.encode(name, forKey: .name)
         try container.encodeIfPresent(points, forKey: .points)
         try container.encode(aliases, forKey: .aliases)

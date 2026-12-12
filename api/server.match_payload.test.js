@@ -406,9 +406,9 @@ test("toMatchListPayload includes a stable watchability breakdown for televised 
     tv_channels: [{ name: "Sky Sports", countryCode: "GB" }],
   }));
 
-  assert.equal(payload.watchability_index.tier, "highly_watchable");
-  assert.equal(payload.watchability_index.stars, 4);
-  assert.equal(payload.watchability_index.model_version, "v6");
+  assert.equal(payload.watchability_index.tier, "good_watch");
+  assert.equal(payload.watchability_index.stars, 3);
+  assert.equal(payload.watchability_index.model_version, "v10");
   assert.ok(payload.watchability_index.components.length >= 6);
 });
 
@@ -478,7 +478,10 @@ test("canonicalMatchDetailsToListPayload materializes a list row from canonical 
     league_subcategory: "Quarter-finals",
   });
 
-  assert.deepStrictEqual(payload, {
+  const { watchability_index, ...fixture } = payload;
+  assert.ok(watchability_index);
+  assert.deepStrictEqual(fixture, {
+    competition_weight: 100,
     date: "2026-03-03",
     time: "20:15",
     league: "Premier League",

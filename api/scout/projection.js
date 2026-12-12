@@ -42,7 +42,7 @@ function historyRows(live, fixtures, elements) {
   return out;
 }
 
-function context({ teams, fixtures, events, predictions, lineups, matchTeam, now }) {
+function context({ teams, fixtures, events, predictions, lineups, matchTeam, now }, relativeAttack) {
   const aliases = require("../fantasy_team_short_name_mappings.json");
   const names = new Map(teams.map((t) => [t.id, t]));
   const matchCache = new Map();
@@ -100,6 +100,7 @@ function context({ teams, fixtures, events, predictions, lineups, matchTeam, now
         7) /
       (last.length + Math.min(5, last.length) + venue.length + 5);
     const value = {
+      normal: relativeAttack ? (sum(last, (r) => r.g) + 5 * 1.42) / (last.length + 5) : 1.42,
       attack: rate("g"),
       against: rate("a"),
       record: last
@@ -151,6 +152,7 @@ function context({ teams, fixtures, events, predictions, lineups, matchTeam, now
         form: own.record,
         opponentForm: other.record,
         win: win == null ? null : win / 100,
+        normal: own.normal,
         goals: goals(own, other, home, side),
         against: goals(other, own, !home, oppSide),
         forecast: Number.isFinite(markets?.expected_goals?.[side]),
@@ -177,20 +179,35 @@ function project(
     defenceScale = 1,
     dcScale = 1,
     congestion = 1,
+    relativeAttack = false,
+    archivedDetails,
   } = {},
 ) {
   const { bootstrap, fixtures, history, weeks, nameScore, legacy = {} } = input;
   const teams = new Map(bootstrap.teams.map((t) => [t.id, t.short_name]));
-  const schedule = context({
-    ...input,
-    teams: bootstrap.teams,
-    fixtures: fixtures.filter((f) => weeks.includes(f.event)),
-  });
+  const schedule = context(
+    {
+      ...input,
+      teams: bootstrap.teams,
+      fixtures: fixtures.filter((f) => weeks.includes(f.event)),
+    },
+    relativeAttack,
+  );
   // A predicted name is only evidence if it identifies one player in this club.
   for (const [team, fixtures] of schedule) {
     const squad = bootstrap.elements.filter((e) => e.team === team);
     for (const f of fixtures) {
       f.roles = new Map();
+      // Offline replay uses the exact player matches resolved by the publisher.
+      if (archivedDetails) {
+        for (const e of squad) {
+          const detail = archivedDetails.get(e.id)?.[fixtures.indexOf(f)];
+          if (detail?.gw !== f.gw || detail.opponent !== f.opp)
+            throw Error("Archived fixture mismatch for player " + e.id);
+          if (detail.role) f.roles.set(e.id, detail.role.endsWith("starter"));
+        }
+        continue;
+      }
       for (const [group, starting] of [
         [f.lineup?.players, true],
         [f.lineup?.substitutes, false],
@@ -298,7 +315,7 @@ function project(
               assists * 3 +
               (e.penalties_order === 1 ? 0.12 : role ? 0.04 : 0)) *
               f.goals) /
-            1.42;
+            f.normal;
           const conceded = pos <= 2 ? f.against / 2 - (1 - Math.exp(-2 * f.against)) / 4 : 0;
           const saves =
             pos === 1
@@ -326,8 +343,7 @@ function project(
           const bonus = 0.9 * rate("bonus", "bonus", 0.22) + 0.1 * clamp((bps - 10) / 24, 0, 1.5);
           const appearance = play + long,
             defence =
-              defenceScale * long * cs * [0, 4, 4, 1, 0][pos] +
-              share * (saves + dcScale * dc - conceded);
+              defenceScale * long * cs * [0, 4, 4, 1, 0][pos] + share * (saves + dcScale * dc - conceded);
           const model = appearance + defence + share * (attack + bonusScale * bonus - deductions);
           // A modest blend with realised returns picks up effects the component
           // model misses. Scale by expected minutes and shrink small samples.

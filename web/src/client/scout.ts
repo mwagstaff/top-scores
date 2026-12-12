@@ -87,12 +87,17 @@ export type Snapshot = {
   result?: { score: number; actual: Record<number, number>; used: number[]; captain: number };
 };
 type ExpertSource = "FFScout" | "PL";
-export type ExpertTotals = Partial<Record<ExpertSource, {
-  scout: number;
-  expert: number;
-  weeks: number;
-  retrospective: number;
-}>>;
+export type ExpertTotals = Partial<
+  Record<
+    ExpertSource,
+    {
+      scout: number;
+      expert: number;
+      weeks: number;
+      retrospective: number;
+    }
+  >
+>;
 export type History = {
   experts?: Partial<Record<ExpertSource, { scout?: number; expert?: number; retrospective: boolean }>>;
   season: string;
@@ -149,3 +154,31 @@ export function replacePlayer(t: Team, i: number, id: number): Team {
     vice: t.vice === old && i < 11 ? id : t.vice,
   };
 }
+
+export type AdviceRow = {
+  id: string;
+  label: string;
+  pick: Pick;
+  next: number;
+  weekly: number[];
+  total: number;
+  gain: number;
+  extra: number;
+  allowed: boolean;
+};
+export type Advice = {
+  pending?: boolean;
+  summary?: string;
+  revision: string;
+  span: number;
+  rows: AdviceRow[];
+  current: Pick;
+  best: Pick;
+  suggested?: string;
+  notes: string[];
+  expiry?: number;
+  deadline?: string;
+  timing?: string;
+  detail?: string;
+  reason?: string;
+};

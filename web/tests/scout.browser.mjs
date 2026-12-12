@@ -15,14 +15,17 @@ test("SSR Scout hydrates, edits, switches pitches and fits narrow and wide scree
     : sample();
   data.deadline = "2099-09-18T10:00:00.000Z";
   if (!process.env.SCOUT_SAMPLE) data.players[0].details = [{ gw: 15, forecast: true, opponent: "NEW (H)", points: 4, clean: 0.4, minutes: 90 }];
+  data.expiry={wildcard:19};
+  data.chipDeadlines={wildcard:"2099-10-01T18:30:00Z"};
   data.standard = (await solve(data.players))[0];
   data.unlimited = (await solve(data.players, { cap: null }))[0];
   const team = {
-    ...data.standard,
+    ...(process.env.SCOUT_SAMPLE ? data.standard : (await solve(data.players.slice(0,15)))[0]),
     sell: Object.fromEntries(data.players.map((p) => [p.id, p.price])),
     bank: 4,
     free: 1,
-    chips: [],
+    spent: 4,
+    chips: ["wildcard"],
   };
   t.mock.method(globalThis, "fetch", async () => Response.json(data));
   const { html } = await createPageRenderer("https://example.test/api/v1", render)(
@@ -42,8 +45,10 @@ test("SSR Scout hydrates, edits, switches pitches and fits narrow and wide scree
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     await page.addInitScript(() =>
-      localStorage.setItem("top-scores.web.fpl.v1", JSON.stringify({ manager: 1, rivals: [], leagues: [] })),
+      localStorage.setItem("top-scores.web.fpl.v1", JSON.stringify({ manager: 1, rivals: [2], leagues: [] })),
     );
+    let finishTiming;
+    const timingGate = new Promise(resolve => { finishTiming = resolve; });
     let plans = 0,
       forecasts = 0,
       blocked = false,
@@ -67,10 +72,12 @@ test("SSR Scout hydrates, edits, switches pitches and fits narrow and wide scree
         ],
       } });
       if (path.endsWith("/plan")) {
-        const response = await plan(data, r.request().postDataJSON());
+        const request = r.request().postDataJSON();
+        if (request.advice && request.quick === false) await timingGate;
+        const response = await plan(data, request);
         // Force an incoming bench player to exercise the marker independently
         // of whether the optimiser prefers rolling this particular transfer.
-        const pick = response.plans[0];
+        const pick = response.plans?.[0];
         if (pick) {
           const incoming = pick.ids.at(-1);
           const outgoing = data.players.find(
@@ -102,15 +109,58 @@ test("SSR Scout hydrates, edits, switches pitches and fits narrow and wide scree
     page.setDefaultTimeout(8000);
     const tabs = page.locator(".sc-tabs button");
     await page
-      .locator('.sc-tabs button[aria-label^="Best existing XI, "]:not([aria-label*="enter squad"])')
+      .locator('.sc-tabs button[aria-label^="Current team, "]:not([aria-label*="enter squad"])')
       .waitFor();
-    assert.deepEqual(await tabs.locator("span").allTextContents(), ["Scout", "Mine", "Best XI", "Transfers"]);
-    await tabs.nth(2).click();
-    assert.equal(await tabs.nth(2).getAttribute("aria-pressed"), "true");
+    assert.deepEqual(await tabs.locator("span").allTextContents(), ["Scout picks", "With recommendations", "Current team"]);
+    const timing = page.getByRole("status").filter({ hasText: "Checking Wildcard timing" });
+    await timing.waitFor();
+    const spinner = timing.locator("[aria-hidden=true]");
+    assert.equal(await spinner.evaluate(el => el.getAnimations().length), 1);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    assert.equal(await spinner.evaluate(el => el.getAnimations().length), 0);
+    finishTiming();
+    await timing.waitFor({ state: "hidden" });
+    await page.locator(".sc-wide button.sc-option").filter({hasText:"Wildcard"}).waitFor();
+    const options = page.locator(".sc-wide button.sc-option");
+    for (const [label, hit] of [["Make no transfers", "0"], ["1 transfer", "0"], ["2 transfers", "-4"], ["Wildcard", "0"]]) {
+      const option = options.filter({ hasText: label });
+      assert.equal(await option.locator(":scope > span").nth(1).innerText(), hit);
+    }
+    await page.getByRole("button",{name:"Customise",exact:true}).click();
+    await page.getByRole("combobox",{name:"Wildcard"}).selectOption("now");
+    await page.getByRole("button",{name:"Preview Wildcard"}).click();
+    const wildcardOption = options.filter({ hasText: "Wildcard" });
+    const projection = await wildcardOption.locator(":scope > span").nth(2).innerText();
+    const total = await wildcardOption.locator(":scope > b").first().innerText();
+    const gain = await wildcardOption.locator(":scope > b").last().innerText();
+    const adviser = page.locator(".sc-adviser");
+    const period = `GW${data.weeks[0]}–${data.weeks[2]}`;
+    await adviser.getByText(`GW${data.weeks[0]} projection ${projection} pts · ${period} total ${total} pts`).waitFor();
+    await adviser.getByText(`${gain} pts over ${period} compared with keeping your current squad, making no further transfers and choosing your best lineup each week.`).waitFor();
+    const wildcardMoves = await page.locator(".sc-change").count();
+    if (!process.env.SCOUT_SAMPLE) assert.ok(wildcardMoves > 1);
+    assert.equal(await page.locator(".sc-adviser .sc-swap").count(),wildcardMoves);
+    await page.getByRole("button",{name:"Customise",exact:true}).click();
+    await page.getByRole("combobox",{name:"Wildcard"}).selectOption("save");
+    await page.keyboard.press("Escape");
+    await page.locator(".sc-wide button.sc-option").filter({hasText:"Wildcard"}).waitFor();
+    await page.locator(".sc-wide button.sc-option").first().click();
+    await page.getByText("Make no more transfers this week",{exact:true}).waitFor();
+    assert.equal(await page.locator(".sc-adviser .sc-swap").count(),0);
+    await page.getByRole("button",{name:"Remove Wildcard setting"}).click();
+    await page.locator(".sc-wide button.sc-option").filter({hasText:"Wildcard"}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"Remove Wildcard setting"}).count(),0);
+    await page.locator(".sc-wide button.sc-option").nth(2).click();
+    assert.equal(await page.locator(".sc-adviser .sc-swap").count(),2);
+    await page.getByRole("button",{name:"Review plan"}).click();
+    await page.getByRole("link",{name:/Open FPL/}).waitFor();
+    await page.keyboard.press("Escape");
+    await tabs.nth(1).click();
+    assert.equal(await tabs.nth(1).getAttribute("aria-pressed"), "true");
     await page.getByRole("link", { name: /Projected points/ }).click();
     await page.locator(".sc-choice").first().waitFor();
     assert.equal(await page.locator(".fpl-pitch").count(), 0);
-    assert.equal(await page.locator(".sc-choice").count(), 4);
+    assert.equal(await page.locator(".sc-choice").count(), 5);
     await page.locator(".sc-choice").filter({ hasText: "Recommended transfers" }).click();
     await page.locator(".fpl-bench .sc-incoming .sc-in-badge").waitFor({ timeout: 5000 });
     assert.match(await page.locator(".sc-change").innerText(), /in for/);
@@ -118,14 +168,15 @@ test("SSR Scout hydrates, edits, switches pitches and fits narrow and wide scree
     await page.getByText("Captain options", { exact: true }).waitFor();
     await page.goBack();
     await page.locator(".sc-tabs").waitFor();
-    assert.equal(await tabs.nth(3).getAttribute("aria-pressed"), "true");
+    assert.equal(await tabs.nth(1).getAttribute("aria-pressed"), "true");
+    const beforeReturn=plans;
     blocked = true;
     await page.getByRole("link", { name: "← FPL" }).click();
     await launch.click();
     await page.locator(".sc-in-badge").waitFor({ timeout: 1500 });
-    assert.equal(await tabs.nth(3).getAttribute("aria-pressed"), "true");
+    assert.equal(await tabs.nth(1).getAttribute("aria-pressed"), "true");
     assert.equal(await page.locator(".fpl-player").count(), 15);
-    assert.equal(plans, 1);
+    assert.equal(plans, beforeReturn);
     assert.equal(forecasts, 1);
     blocked = false;
 
@@ -133,7 +184,7 @@ test("SSR Scout hydrates, edits, switches pitches and fits narrow and wide scree
     blockStatus = true;
     await page.reload();
     await page
-      .locator('.sc-tabs button[aria-label^="Best existing XI, "]:not([aria-label*="enter squad"])')
+      .locator('.sc-tabs button[aria-label^="Current team, "]:not([aria-label*="enter squad"])')
       .waitFor();
     assert.equal(forecasts, 1);
     blockStatus = false;
@@ -158,7 +209,29 @@ test("SSR Scout hydrates, edits, switches pitches and fits narrow and wide scree
         await page.screenshot({ path: process.env.SCOUT_SCREENSHOTS + "/" + width + ".png", fullPage: true });
     }
     await page.getByRole("button", { name: "Table", exact: true }).click();
+    await page.route("**/api/fpl/entry/*", route => {
+      const id = Number(new URL(route.request().url()).pathname.split("/").at(-1));
+      return route.fulfill({ json: {
+        event: { id: 14 }, players: data.players, points: 50,
+        profile: { id, player_first_name: "Rival", player_last_name: "Manager" },
+      } });
+    });
+    await page.route("**/api/fpl/player/*", route => route.fulfill({ json: {
+      player: { id: 1, first_name: "Test", second_name: "Keeper", web_name: "Keeper", team: 1, now_cost: 50, code: 1 },
+      teams: [{ id: 1, name: "Arsenal", short_name: "ARS" }, { id: 2, name: "Chelsea", short_name: "CHE" }],
+      history: [{ fixture: 1, round: 14, minutes: 90, total_points: 4, was_home: true, opponent_team: 2,
+        team_h_score: 1, team_a_score: 0 }],
+      fixtures: [{ id: 2, event: 15, team_h: 2, team_a: 1, is_home: false, difficulty: 3 }],
+      alternatives: [],
+    } }));
     await page.locator(".sc-player").first().click();
+    const details = page.getByRole("dialog");
+    await details.getByRole("button", { name: /^GW14 / }).waitFor();
+    await details.getByRole("button", { name: /^GW15 / }).waitFor();
+    await details.getByText("Rival Manager", { exact: true }).waitFor();
+    await details.getByText("You", { exact: true }).waitFor();
+    await details.getByRole("button", { name: "Matches", exact: true }).click();
+    await details.getByRole("heading", { name: "Scout forecast" }).waitFor();
     await page.getByText("Lock in XI", { exact: true }).waitFor();
     await page.keyboard.press("Escape");
     await page.locator("dialog[open]").waitFor({state:"hidden"});
@@ -213,6 +286,7 @@ test("SSR Scout hydrates, edits, switches pitches and fits narrow and wide scree
       const saved = await (await cache.match(path)).json();
       await cache.put(path, Response.json({ ...saved, deadline: "2000-01-01T00:00:00Z" }));
     });
+    await page.unroute("**/api/fpl/entry/*");
     const renewed = page.waitForResponse((r) => r.url().endsWith("/fantasy/scout"));
     await page.goto("https://example.test/fpl");
     await renewed;

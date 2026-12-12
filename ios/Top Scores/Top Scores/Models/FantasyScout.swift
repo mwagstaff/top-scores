@@ -158,6 +158,11 @@ nonisolated struct ScoutRequest: Encodable, Equatable {
   var revision = ""
   var team: ScoutTeam?
   var mode = "standard"
+  var quick = false
+  var advice = false
+  var exact: Int?
+  var maxHit = 0
+  var wildcard = "auto"
   var horizon = 1
   var hits = false
   var locked: [Int] = []
@@ -256,4 +261,23 @@ nonisolated struct ScoutPitchSelection: Decodable {
     if gap == 0 { return "You and the Scout are level" }
     return "\(own > scout ? "You lead the Scout" : "The Scout leads you") by \(gap) point\(gap == 1 ? "" : "s")"
   }
+}
+
+nonisolated struct ScoutAdvice: Decodable {
+  struct Row: Decodable, Identifiable {
+    let id, label: String
+    let pick: ScoutPick
+    let next, extra: Int
+    let weekly: [Double]
+    let total, gain: Double
+    let allowed: Bool
+  }
+  let revision: String
+  let span: Int
+  let rows: [Row]
+  let current, best: ScoutPick
+  let pending: Bool?
+  let suggested, timing, detail, deadline, reason, summary: String?
+  let expiry: Int?
+  let notes: [String]
 }

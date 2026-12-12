@@ -702,6 +702,9 @@ module.exports = {
   getPremierLeaguePredictions: () => _requestAllPages("/predictions", {
     source: "bsd_predictions", reason: "scout", query: { league_id: 1 },
   }),
+  getRatings: () => _requestAllPages("/ratings/", {
+    source: "bsd_ratings", reason: "club_rankings", query: { ordering: "global" }, strict: true,
+  }),
   getLeagues,
   getLeague,
   getStandings,

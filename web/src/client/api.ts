@@ -472,6 +472,7 @@ export function normalizeMatch(raw: Record<string, unknown>): Match {
 function normalizeTeamRanking(raw: unknown): TeamRankingEntry {
   const source = typeof raw === "object" && raw ? (raw as Record<string, unknown>) : {};
   return {
+    bsdId: asString(source.BsdId) || undefined,
     name: asString(source.Name ?? source.name),
     points: optionalNumber(source.Points ?? source.points ?? source.elo ?? source.rating),
     aliases: Array.isArray(source.aliases)

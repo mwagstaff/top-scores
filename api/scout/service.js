@@ -279,13 +279,19 @@ function createScout({ updating = () => false, source, fetchBootstrap, fetchFixt
       if (due(bootstrapAt, near ? 15 : 90) || due(fixturesAt, near ? 30 : 120))
         warnings.push("FPL updates are delayed. Check availability and fixtures.");
       const expiry = expiryFor(b, gw);
-      const revision = hash([season, weeks, deadline, players, expiry, version]);
+      const chipDeadlines = Object.fromEntries(
+        Object.entries(expiry).map(([name, end]) => [
+          name, b.events.find((e) => e.id === end)?.deadline_time ?? null,
+        ]),
+      );
+      const revision = hash([season, weeks, deadline, players, expiry, chipDeadlines, version]);
       const data = {
         season,
         weeks,
         deadline,
         players,
         expiry,
+        chipDeadlines,
         revision,
         version,
         warnings,

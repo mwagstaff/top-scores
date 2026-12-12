@@ -31,7 +31,7 @@ const OPERATIONAL_DATASETS = [
   "merged_matches",
   "premier_league_teams",
   "league_tables",
-  "club_elo_teams",
+  "bsd_club_ratings",
   "football_database_teams",
   "national_elo_teams",
   "missing_team_logos",

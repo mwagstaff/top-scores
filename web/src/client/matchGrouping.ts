@@ -11,11 +11,13 @@ import { normalizedTeamKey, teamIdentityNames } from "./teamColors";
 const stopWords = new Set(["fc", "cf", "sc", "afc", "ac", "sv", "fk", "bk", "bc", "ks", "nk", "club", "the", "and"]);
 
 export class TeamRatingLookup {
+  private readonly byId = new Map<string, number>();
   private readonly exactByKey = new Map<string, number>();
   private readonly candidates: Array<{ key: string; tokens: string[]; rating: number }> = [];
 
   constructor(entries: TeamRankingEntry[], private readonly defaultPoints = 1000) {
     for (const entry of entries) {
+      if (entry.bsdId) this.byId.set(entry.bsdId, entry.points ?? defaultPoints);
       if (typeof entry.points !== "number" || !Number.isFinite(entry.points)) {
         continue;
       }
@@ -45,7 +47,8 @@ export class TeamRatingLookup {
     }
   }
 
-  resolvedRating(teamName: string): number {
+  resolvedRating(teamName: string, id?: string | null): number {
+    if (id && this.byId.has(id)) return this.byId.get(id)!;
     return this.rating(teamName) ?? this.defaultPoints;
   }
 
@@ -363,7 +366,7 @@ function sortMatchesWithinLeague(
 }
 
 function totalTeamRating(match: Match, ratingLookup: TeamRatingLookup): number {
-  return ratingLookup.resolvedRating(match.homeTeam) + ratingLookup.resolvedRating(match.awayTeam);
+  return ratingLookup.resolvedRating(match.homeTeam, match.homeTeamId) + ratingLookup.resolvedRating(match.awayTeam, match.awayTeamId);
 }
 
 function matchSortDate(match: Match): number {

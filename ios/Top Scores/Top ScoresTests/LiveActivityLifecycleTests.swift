@@ -4,6 +4,49 @@ import Testing
 @testable import Top_Scores
 
 struct LiveActivityLifecycleTests {
+    @Test func missedRegistrationIsCheckedEarlyThenAtBoundedIntervals() {
+        #expect([0, 1, 2, 100].map { LiveActivitySyncService.registrationCheckDelay($0) } == [5, 15, 30, 30])
+    }
+
+    @Test func foregroundRefreshRetriesOnceAfterMissingResponse() async {
+        var attempts: [Bool] = []
+        let result = await LiveActivitySyncService.refreshWithRetry(background: false, delay: .zero) { retry in
+            attempts.append(retry)
+            return retry ? Data([1]) : nil
+        }
+        #expect(attempts == [false, true])
+        #expect(result == Data([1]))
+    }
+
+    @Test func successfulOrBackgroundRefreshDoesNotRepeat() async {
+        for background in [true, false] {
+            var calls = 0
+            _ = await LiveActivitySyncService.refreshWithRetry(background: background, delay: .zero) { _ in
+                calls += 1
+                return background ? nil : Data()
+            }
+            #expect(calls == 1)
+        }
+    }
+
+    @Test func cancelledRefreshDoesNotRetry() async {
+        let result = await Task {
+            await LiveActivitySyncService.refreshWithRetry(background: false, delay: .zero) { retry in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return retry ? Data() : nil
+            }
+        }.value
+        #expect(result == nil)
+    }
+
+
+    @Test func recoveryOnlyReplacesTheSameSurvivingActivity() {
+        #expect(LiveActivitySyncService.shouldReplaceActivity(requested: true, reportedIDs: ["old"], currentIDs: ["old"]))
+        #expect(!LiveActivitySyncService.shouldReplaceActivity(requested: true, reportedIDs: ["old"], currentIDs: ["new"]))
+        #expect(!LiveActivitySyncService.shouldReplaceActivity(requested: false, reportedIDs: ["old"], currentIDs: ["old"]))
+        #expect(!LiveActivitySyncService.shouldReplaceActivity(requested: true, reportedIDs: [], currentIDs: []))
+    }
+
     @Test func acceptedActivityTokenResponseConfirmsUpdateTarget() {
         let data = Data(#"{"success":true,"data":{"liveActivity":{}}}"#.utf8)
         #expect(LiveActivitySyncService.activityTokenRegistrationWasAccepted(data))

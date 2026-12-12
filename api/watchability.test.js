@@ -310,3 +310,33 @@ test("national audience and elite appeal are bounded and excluded from club fixt
   assert.equal(bonuses(rate({ homeElo: 2050 })).find(c => c.key === "elite_international").contribution, 3);
   assert.equal(bonuses(rate({ homeElo: 2500, awayElo: 2500 })).reduce((sum, c) => sum + c.contribution, 0), 14);
 });
+
+test("European appeal needs a featured ID and two valid global top-100 ranks", () => {
+  const base = { competitionName: "UEFA Europa League", homeClubId: "63", awayClubId: "999",
+    homeGlobalRank: 18, awayGlobalRank: 100 };
+  const bonus = overrides => calculateWatchability({ ...base, ...overrides }).components
+    .find(c => c.key === "european_appeal")?.contribution;
+  assert.equal(bonus({}), 4);
+  assert.equal(bonus({ competitionName: "UEFA Conference League", homeClubId: 999, awayClubId: 63 }), 4);
+  for (const rank of [101, null, 0, undefined]) assert.equal(bonus({ awayGlobalRank: rank }), undefined);
+  assert.equal(bonus({ homeClubId: 8624 }), undefined);
+  assert.equal(bonus({ competitionName: "Premier League" }), undefined);
+  assert.equal(bonus({ isNationalTeamMatch: true }), undefined);
+});
+
+test("domestic and rivalry floors never stack or reduce stronger fixtures", () => {
+  const base = { competitionName: "Serie A", homeClubId: 70, awayClubId: 65,
+    homeGlobalRank: 50, awayGlobalRank: 9, competitionWeight: 20 };
+  const rate = overrides => calculateWatchability({ ...base, ...overrides });
+  assert.equal(rate({}).score, 70);
+  assert.equal(rate({ homeGlobalRank: 51 }).score, 55);
+  assert.equal(rate({ homeGlobalRank: null }).score, 55);
+  assert.ok(rate({ awayClubId: 999 }).score < 55);
+  const derby = { rivalryName: "Rome derby", rivalryTier: "major" };
+  assert.equal(rate(derby).score, 70);
+  assert.equal(rate(derby).components.filter(c => ["historic_clubs", "rivalry"].includes(c.key)).length, 1);
+  assert.equal(rate({ ...derby, awayClubId: 999, rivalryTier: "significant" }).score, 55);
+  const strong = { competitionWeight: 100, homeElo: 2050, awayElo: 2050 };
+  assert.ok(rate(strong).score > 70);
+  assert.equal(rate({ ...strong, ...derby }).score, rate(strong).score);
+});

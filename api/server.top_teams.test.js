@@ -14,19 +14,19 @@ test("the lower threshold belongs to exactly the 24 approved clubs", () => {
     "VfB Stuttgart", "Bayer Leverkusen", "Eintracht Frankfurt", "Paris Saint-Germain",
     "Marseille", "Lyon", "Monaco", "Benfica", "Porto", "Sporting CP", "Ajax", "PSV", "Feyenoord",
   ].sort());
-  assert.equal(new Set(config.established_major_clubs.map((team) => team.opta_id)).size, 24);
+  assert.equal(new Set(config.established_major_clubs.map((team) => team.bsd_id)).size, 24);
   for (const team of config.established_major_clubs) {
-    assert.ok(team.opta_id);
-    assert.equal(qualifies({ Name: team.name, OptaId: team.opta_id, Elo: 1750 }), true, team.name);
-    assert.equal(qualifies({ Name: team.name, OptaId: team.opta_id, Elo: 1749.99 }), false, team.name);
-    assert.equal(qualifies({ Name: team.name, OptaId: "unrelated-club", Elo: 1799.99 }), false, team.name);
+    assert.ok(team.bsd_id);
+    assert.equal(qualifies({ Name: team.name, BsdId: team.bsd_id, Elo: 1730 }), true, team.name);
+    assert.equal(qualifies({ Name: team.name, BsdId: team.bsd_id, Elo: 1729.99 }), false, team.name);
+    assert.equal(qualifies({ Name: team.name, BsdId: "unrelated-club", Elo: 1789.99 }), false, team.name);
     for (const name of [team.name, ...team.aliases]) {
-      assert.equal(qualifies({ Club: name, Elo: 1750 }), true, name);
+      assert.equal(qualifies({ Club: name, Elo: 1730 }), true, name);
     }
   }
 });
 
-test("other clubs need 1800 and missing ratings never qualify", () => {
+test("other clubs need 1790 and missing ratings never qualify", () => {
   for (const Name of [
     "Stade Rennais", "Olympiacos FC", "Viking FK", "Freiburg", "RB Leipzig",
     "Athletic Bilbao", "Valencia", "Sevilla", "Real Betis", "Real Sociedad",
@@ -37,8 +37,8 @@ test("other clubs need 1800 and missing ratings never qualify", () => {
     "Dinamo Zagreb", "Hajduk Split", "Dynamo Kyiv", "Shakhtar Donetsk", "FCSB",
     "Rosenborg", "Copenhagen", "Basel", "Rapid Vienna",
   ]) {
-    assert.equal(qualifies({ Name, Elo: 1799.99 }), false, Name);
-    assert.equal(qualifies({ Name, Elo: 1800 }), true, Name);
+    assert.equal(qualifies({ Name, Elo: 1789.99 }), false, Name);
+    assert.equal(qualifies({ Name, Elo: 1790 }), true, Name);
   }
   for (const row of [null, {}, { Name: "Lazio" }, { Name: "Lazio", Elo: null }, { Name: "Lazio", Elo: "invalid" }]) {
     assert.equal(qualifies(row), false);
@@ -50,7 +50,7 @@ test("shared fixture and notification preset excludes Rennes-Olympiacos but pres
     ["Stade Rennais", 1756, "FRANCE"], ["Olympiacos FC", 1757.17, "GREECE"],
     ["VfB Stuttgart", 1780.60, "GERMANY"], ["Lazio", 1790.86, "ITALY"],
     ["AC Milan", 1782.06, "ITALY"], ["Napoli", 1787.44, "ITALY"],
-    ["Ajax", 1726.68, "NETHERLANDS"], ["Feyenoord", 1748.40, "NETHERLANDS"],
+    ["Ajax", 1726.68, "NETHERLANDS"], ["Feyenoord", 1728.40, "NETHERLANDS"],
     ["Celtic", 1600, "SCO"], ["Club Brugge", 1848.53, "BELGIUM"],
   ];
   const context = buildFixtureViewFilterContext({

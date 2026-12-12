@@ -323,7 +323,6 @@ struct MatchOrderPinning {
 
 enum MatchGroupingEngine {
     private final class GroupingMemo: @unchecked Sendable {
-        private nonisolated(unsafe) var teamRatings: [String: Double] = [:]
         private nonisolated(unsafe) var matchRatings: [String: Double] = [:]
         private nonisolated(unsafe) var matchDates: [String: Date] = [:]
 
@@ -345,8 +344,8 @@ enum MatchGroupingEngine {
                 return cached
             }
 
-            let resolved = teamRating(for: match.homeTeam, ratingLookup: ratingLookup) +
-                teamRating(for: match.awayTeam, ratingLookup: ratingLookup)
+            let resolved = ratingLookup.resolveRating(for: match.homeTeam, id: match.homeTeamId).rating +
+                ratingLookup.resolveRating(for: match.awayTeam, id: match.awayTeamId).rating
             matchRatings[match.id] = resolved
             return resolved
         }
@@ -355,15 +354,6 @@ enum MatchGroupingEngine {
             matches.reduce(0) { partialResult, match in
                 partialResult + totalTeamRating(for: match, ratingLookup: ratingLookup)
             }
-        }
-
-        private nonisolated func teamRating(for teamName: String, ratingLookup: TeamRatingLookup) -> Double {
-            if let cached = teamRatings[teamName] {
-                return cached
-            }
-            let resolved = ratingLookup.resolvedRating(for: teamName)
-            teamRatings[teamName] = resolved
-            return resolved
         }
     }
 
@@ -2239,8 +2229,8 @@ final class MatchesStore: ObservableObject {
     }
 
     func teamRatingDebugText(for match: Match) -> String {
-        let homeRating = teamRatingLookup.resolveRating(for: match.homeTeam)
-        let awayRating = teamRatingLookup.resolveRating(for: match.awayTeam)
+        let homeRating = teamRatingLookup.resolveRating(for: match.homeTeam, id: match.homeTeamId)
+        let awayRating = teamRatingLookup.resolveRating(for: match.awayTeam, id: match.awayTeamId)
         let totalRating = homeRating.rating + awayRating.rating
         let homeText = "\(Int(homeRating.rating.rounded()))\(homeRating.usedDefault ? "*" : "")"
         let awayText = "\(Int(awayRating.rating.rounded()))\(awayRating.usedDefault ? "*" : "")"

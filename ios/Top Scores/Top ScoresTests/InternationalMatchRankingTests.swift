@@ -3,6 +3,17 @@ import Testing
 @testable import Top_Scores
 
 struct InternationalMatchRankingTests {
+    @Test func clubIdsSurviveCachingAndSeparateNamesakes() throws {
+        let entries = [
+            TeamRankingEntry(name: "United", points: 1900, aliases: [], bsdId: "17"),
+            TeamRankingEntry(name: "United", points: nil, aliases: [], bsdId: "18")
+        ]
+        let decoded = try JSONDecoder().decode([TeamRankingEntry].self, from: JSONEncoder().encode(entries))
+        let lookup = TeamRatingLookup(entries: decoded)
+        #expect(lookup.resolveRating(for: "Other", id: "17").rating == 1900)
+        #expect(lookup.resolveRating(for: "United", id: "18").usedDefault)
+    }
+
     @MainActor @Test func arrivingRatingsReplacePinnedFallbackOrderForLiveFixtures() async throws {
         let store = MatchesStore()
         let preferences = PreferencesSnapshot(

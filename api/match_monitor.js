@@ -1,4 +1,4 @@
-const { pushToStartAttemptsForDay, latestPushToStartBudget, UNCONFIRMED_START_WINDOW_MS, unconfirmedRenewalIsBlocking } = require("./live_activity_start_policy");
+const { reserveActivityStart, pushToStartAttemptsForDay, latestPushToStartBudget, UNCONFIRMED_START_WINDOW_MS, unconfirmedRenewalIsBlocking } = require("./live_activity_start_policy");
 const { renewLiveActivityIfNeeded } = require("./live_activity_renewal");
 const {
   getAllUserPreferences,
@@ -7071,7 +7071,18 @@ async function dispatchLiveActivityForUser(user, presentation, nowMs = Date.now(
     return;
   }
   // A renewal may have arrived even if the old activity has since expired.
-  if (unconfirmedRenewalIsBlocking(state, nowMs)) return;
+  if (unconfirmedRenewalIsBlocking(state, nowMs)) {
+    await persistLiveActivityDebug(user, {
+      record_type: "decision",
+      decision_type: "unconfirmed_renewal_wait",
+      decision_reason: "replacement_not_confirmed",
+      mode: presentation.mode,
+      pending_start_at: state.renewalAcceptedAt,
+      pending_age_seconds: Math.floor((nowMs - Date.parse(state.renewalAcceptedAt)) / 1000),
+      pending_max_seconds: UNCONFIRMED_START_WINDOW_MS / 1000,
+    });
+    return;
+  }
   if (hasFreshTokenlessCurrentActivity) {
     monitorVerboseLog(
       `[MatchMonitor] Live Activity activity token wait ${JSON.stringify({
@@ -7210,6 +7221,8 @@ async function dispatchLiveActivityForUser(user, presentation, nowMs = Date.now(
     );
     return;
   }
+
+  if (!reserveActivityStart(user.deviceToken, "remote")) return;
 
   const first = presentation.matches[0];
   const title = presentation.mode.includes("live")

@@ -69,3 +69,21 @@ test("foreground-start failure does not consume background attempts or clear pen
   await call("foreground-start-failed", { error: "Target is not foreground" });
   assert.deepEqual(state, before);
 });
+
+test("only an explicit zero for the renewing activity releases the accepted renewal", async () => {
+  for (const count of [undefined, null, false, "", -1, 0.5, 1, 0]) {
+    reset();
+    const accepted = new Date(Date.now() - 30000).toISOString();
+    state.renewalAcceptedAt = accepted;
+    await call("activity-ended", { activityId: "old", activeActivityCount: count });
+    assert.equal(state.renewalAcceptedAt, count === 0 ? null : accepted);
+    if (count === 0) {
+      assert.equal(state.retiredActivityId, "old");
+      assert.equal(state.renewalAttempts, 0);
+    }
+  }
+  reset();
+  state.renewalAcceptedAt = new Date(Date.now() - 30000).toISOString();
+  await call("activity-ended", { activeActivityCount: 0 });
+  assert.equal(state.renewalForActivityId, "old");
+});

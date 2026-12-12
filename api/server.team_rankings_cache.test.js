@@ -137,3 +137,36 @@ test("team rankings cache key changes when league-specific team universe changes
 
   assert.notEqual(keyA, keyB);
 });
+
+test("a corrected BSD ID invalidates rankings even when the displayed names stay unchanged", () => {
+  const match = { home_team: "Celtic", home_team_id: "228", away_team: "Rangers" };
+  assert.notDeepEqual(buildTeamRankingsUniverseSignature([match]),
+    buildTeamRankingsUniverseSignature([{ ...match, home_team_id: "132" }]));
+});
+
+test("Monaco club and country remain distinct, including league-filtered queries", async () => {
+  const { buildRankedTeamsForSource } = require("./server").__private;
+  const matches = [
+    { league: "Ligue 1", home_team: "Monaco", home_team_id: "101", away_team: "Nice" },
+    { league: "Friendly", home_team: "Monaco", home_team_id: "999", away_team: "England" },
+  ];
+  const clubs = [{ BsdId: "101", Club: "Monaco", Elo: 1810, Rank: 32 }];
+  const national = [{ Team: "Monaco", Elo: 903 }];
+  const lookup = async league => (await buildRankedTeamsForSource(matches, clubs, [], national, "clubelo", league))
+    .filter(t => t.Name === "Monaco").map(t => [t.Type, t.Points]);
+  assert.deepEqual(await lookup("Ligue 1"), [["club", 1810]]);
+  assert.deepEqual(await lookup(null), [["club", 1810], ["national", 903]]);
+});
+
+test("configured rivalries use either fixture order and never override a conflicting ID by name", () => {
+  const { watchabilityRivalryForMatch: find } = require("./server").__private;
+  const { rivalries, featured_clubs } = require("./watchability_config.json");
+  assert.equal(Object.keys(featured_clubs).length, 32);
+  for (const r of rivalries) {
+    assert.ok(["iconic", "major", "significant"].includes(r.tier));
+    assert.equal(find({ home_team_id: String(r.ids[1]), away_team_id: r.ids[0] }), r);
+  }
+  const names = { home_team: "Lazio", away_team: "Roma" };
+  assert.equal(find(names).tier, "major");
+  assert.equal(find({ ...names, home_team_id: "999" }), null);
+});

@@ -115,7 +115,7 @@ export function MatchesScreen({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const [rating, setRating] = useState<((name: string) => number) | null>(null);
+  const [rating, setRating] = useState<((name: string, id?: string | null) => number) | null>(null);
   const key = `${date}:${dayScope}`;
   const detailsAvailable = !tv && date <= today;
   const requestedDetails = params.get("details");
@@ -148,7 +148,7 @@ export function MatchesScreen({
       .then(([module, entries]) => {
         const lookup = new module.TeamRatingLookup(entries);
         if (!cancelled)
-          setRating(() => (name: string) => lookup.resolvedRating(name));
+          setRating(() => lookup.resolvedRating.bind(lookup));
       })
       .catch(() => {});
     return () => {
@@ -408,10 +408,10 @@ export function MatchesScreen({
                   preferences.matchGroupSortOrder
                     .toLowerCase()
                     .includes("teamscore")
-                    ? rating(b.homeTeam) +
-                      rating(b.awayTeam) -
-                      rating(a.homeTeam) -
-                      rating(a.awayTeam)
+                    ? rating(b.homeTeam, b.homeTeamId) +
+                      rating(b.awayTeam, b.awayTeamId) -
+                      rating(a.homeTeam, a.homeTeamId) -
+                      rating(a.awayTeam, a.awayTeamId)
                     : 0) ||
                   a.homeTeam.localeCompare(b.homeTeam),
             ),

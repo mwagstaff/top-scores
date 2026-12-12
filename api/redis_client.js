@@ -806,10 +806,23 @@ function normalizeLiveActivityStatePatch(patch = {}) {
 
 function mergedLiveActivityState(existingState = {}, patch = {}) {
   const existing = existingState && typeof existingState === "object" ? existingState : {};
-  return {
-    ...existing,
-    ...normalizeLiveActivityStatePatch(patch),
-  };
+  const next = { ...existing, ...normalizeLiveActivityStatePatch(patch) };
+  // Check the phone's report against the latest state on every Redis CAS retry.
+  // Expiry alone cannot tell us whether a replacement is already visible.
+  if (patch.lastEndedActivityId && patch.lastEndedActivityId === existing.retiredActivityId) return existing;
+  if (patch.lastEndedActivityId && patch.lastEndedActivityId === existing.renewalForActivityId) {
+    if (existing.currentActivityId && existing.currentActivityId !== patch.lastEndedActivityId) return existing;
+    if (patch.lastEndedActiveActivityCount === 0 &&
+        Date.parse(patch.lastEndedAt) > Date.parse(existing.renewalAcceptedAt)) {
+      next.retiredActivityId = patch.lastEndedActivityId;
+      next.renewalForActivityId = null;
+      next.renewalRequestedAt = null;
+      next.renewalLastAttemptAt = null;
+      next.renewalAcceptedAt = null;
+      next.renewalAttempts = 0;
+    }
+  }
+  return next;
 }
 
 // Compare the exact JSON read before replacing it. Merge in JavaScript so empty

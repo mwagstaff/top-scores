@@ -8,6 +8,52 @@ import Observation
   var history: ScoutHistory?
   var scores: [String: Int] = [:]
   var request = ScoutRequest()
+  var preferences = ScoutRequest(advice: true, horizon: 3)
+  var previewID: String?
+  var adviceError = ""
+  private var answer: ScoutAdvice?
+  private var answered: ScoutRequest?
+  var adviceInput: ScoutRequest {
+    var input = preferences
+    input.team = request.team
+    input.revision = request.revision
+    return input
+  }
+  var advice: ScoutAdvice? { answered == adviceInput ? answer : nil }
+  var requestedID: String? {
+    if let active = request.team?.active, ["wildcard", "freehit"].contains(active) {
+      return active
+    }
+    return previewID
+      ?? (preferences.wildcard == "now" ? "wildcard" : preferences.exact.map(String.init))
+      ?? advice?.suggested
+  }
+  var preview: ScoutAdvice.Row? {
+    advice?.rows.first { $0.id == requestedID } ?? advice?.rows.first { $0.id == advice?.suggested }
+  }
+  func accept(_ result: ScoutAdvice, for input: ScoutRequest) {
+    guard input == adviceInput, result.revision == input.revision else { return }
+    answer = result
+    answered = input
+  }
+  func compare(_ base: String) async {
+    let input = adviceInput
+    adviceError = ""
+    guard input.team != nil, data?.hasForecast == true else { return }
+    do {
+      try await Task.sleep(for: .milliseconds(160))
+      for quick in [true, false] {
+        var query = input
+        query.quick = quick
+        let result: ScoutAdvice = try await ScoutAPI.fetch(base, "/plan", plan: query)
+        try Task.checkCancellation()
+        accept(result, for: input)
+        if result.pending != true { break }
+      }
+    } catch {
+      if !Task.isCancelled && input == adviceInput { adviceError = error.localizedDescription }
+    }
+  }
   var plan: ScoutPlan?
   var source = ""
   var manual = false
@@ -113,6 +159,8 @@ import Observation
       }
       try Task.checkCancellation()
       if data?.weeks.first != new.weeks.first || data?.season != new.season {
+        preferences = ScoutRequest(advice: true, horizon: 3)
+        previewID = nil
         request = ScoutRequest()
         manual = false
         plan = nil
@@ -164,7 +212,8 @@ import Observation
       history = previous
       if let current = archive, let gw = current.weeks.first,
         let row = previous.rows.first(where: { $0.gw == gw && $0.season == current.season }),
-        current.result == nil, row.score != nil {
+        current.result == nil, row.score != nil
+      {
         let updated: ScoutSnapshot = try await ScoutAPI.fetch(base, "/history/\(gw)")
         try Task.checkCancellation()
         if archive?.revision == current.revision { archive = updated }

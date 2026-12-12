@@ -787,7 +787,7 @@ struct PreferencesView: View {
                             Text(String(Int(elo.rounded())))
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
-                                .accessibilityLabel("Club Elo \(Int(elo.rounded()))")
+                                .accessibilityLabel("BSD club rating \(Int(elo.rounded()))")
                         }
                     }
                 }
@@ -795,7 +795,7 @@ struct PreferencesView: View {
                 Text("Major teams (\(preset.majorTeams.count))")
             }
 
-            LabeledContent("Club Elo threshold") {
+            LabeledContent("Standard club rating threshold") {
                 Text(String(Int(preset.clubEloThreshold.rounded())))
                     .monospacedDigit()
             }

@@ -158,6 +158,7 @@ final class LiveActivitySyncService {
         let updateContentState: TopScoresLiveActivityAttributes.ContentState?
         let startContentState: TopScoresLiveActivityAttributes.ContentState?
         let requiresActivityRestart: Bool
+        let retryForegroundStart: Bool
     }
 
     static let shared = LiveActivitySyncService()
@@ -186,16 +187,11 @@ final class LiveActivitySyncService {
     private var pendingPushToStartTokenData: Data?
     private var lastUploadedActivityPushTokenHexByActivityID: [String: String] = [:]
     private var registeredActivityPushTokenHexByActivityID: [String: String] = [:]
-    private var pendingForegroundStartContentState: TopScoresLiveActivityAttributes.ContentState?
-    private var pendingForegroundStartRetryTask: Task<Void, Never>?
-    private var foregroundReconcileInFlight = false
+    private var recoveryTask: Task<Void, Never>?
+    private var attemptedRecoveryThisVisit = false
+    private var registrationCheckTask: Task<Void, Never>?
     private var duplicateCleanupInFlight = false
     private var duplicateCleanupRequested = false
-    // Three independent call sites can each decide to start a foreground activity
-    // around the same time (scene-active retry, delayed retry timer, foreground
-    // reconcile) — Activity<...>.activities stays empty until Activity.request()
-    // actually registers, so checking it alone doesn't prevent concurrent requests.
-    // This flag closes that window.
     private var isRequestingForegroundActivity = false
 
     private init() {}
@@ -278,37 +274,46 @@ final class LiveActivitySyncService {
         diagnosticLog("[LiveActivitySync] reconcileOnForeground scheduling")
         scheduleSharedWidgetDiagnosticsFlush()
 
-        let shouldStartTask = lock.withLock { () -> Bool in
-            if foregroundReconcileInFlight {
-                diagnosticLog("[LiveActivitySync] reconcileOnForeground skipped: reconcile already in flight")
-                return false
-            }
-            foregroundReconcileInFlight = true
-            return true
-        }
-        guard shouldStartTask else { return }
-
-        let task = Task(priority: .background) {
-            await self.reconcileLiveActivityStateOnForeground()
-            self.lock.withLock {
-                self.foregroundReconcileInFlight = false
-                self.foregroundReconcileTask = nil
-            }
-        }
         lock.withLock {
-            foregroundReconcileTask = task
+            guard foregroundReconcileTask == nil else { return }
+            foregroundReconcileTask = Task(priority: .background) {
+                await self.reconcileLiveActivityStateOnForeground()
+                self.lock.withLock {
+                    // A cancelled task may finish after the next foreground visit starts.
+                    if !Task.isCancelled { self.foregroundReconcileTask = nil }
+                }
+            }
         }
     }
 
     func handleScenePhaseChange(_ newPhase: ScenePhase) {
         scheduleSharedWidgetDiagnosticsFlush()
-        let pendingStartToRetry: TopScoresLiveActivityAttributes.ContentState?
         let pendingPushToStartTokenData: Data?
         lock.lock()
         lastObservedScenePhase = newPhase
-        pendingStartToRetry = newPhase == .active ? pendingForegroundStartContentState : nil
         pendingPushToStartTokenData = newPhase != .active ? self.pendingPushToStartTokenData : nil
-        if newPhase != .active {
+        if newPhase == .active {
+            if registrationCheckTask == nil {
+                registrationCheckTask = Task(priority: .background) { [weak self] in
+                    guard #available(iOS 16.1, *) else { return }
+                    var check = 0
+                    while !Task.isCancelled {
+                        do { try await Task.sleep(for: .seconds(Self.registrationCheckDelay(check))) }
+                        catch { return }
+                        guard !Task.isCancelled, let self else { return }
+                        await self.checkActivityRegistration()
+                        check += 1
+                    }
+                }
+            }
+        } else {
+            registrationCheckTask?.cancel()
+            registrationCheckTask = nil
+            foregroundReconcileTask?.cancel()
+            foregroundReconcileTask = nil
+            recoveryTask?.cancel()
+            recoveryTask = nil
+            if newPhase == .background { attemptedRecoveryThisVisit = false }
             lastForegroundReconcileAt = nil
         }
         lock.unlock()
@@ -316,12 +321,6 @@ final class LiveActivitySyncService {
         if newPhase != .active, let pendingPushToStartTokenData {
             Task(priority: .background) {
                 await self.uploadPushToStartToken(pendingPushToStartTokenData)
-            }
-        }
-
-        if newPhase == .active, let pendingStartToRetry {
-            Task(priority: .userInitiated) {
-                await self.retryPendingForegroundStartIfNeeded(contentState: pendingStartToRetry)
             }
         }
     }
@@ -376,25 +375,8 @@ final class LiveActivitySyncService {
             enqueueActivityPushTokenUpload(activityID: activityID, tokenData: tokenData)
         }
 
-        let pushTokenTask = Task(priority: .background) {
-            for await tokenData in activity.pushTokenUpdates {
-                diagnosticLog(
-                    "[LiveActivitySync] Activity push token update %@ token=%@",
-                    activityID,
-                    Self.shortHex(tokenData)
-                )
-                self.scheduleSharedWidgetDiagnosticsFlush()
-                if activity.activityState == .ended || activity.activityState == .dismissed {
-                    diagnosticLog(
-                        "[LiveActivitySync] Ignoring token update for inactive activity %@ state=%@",
-                        activityID,
-                        String(describing: activity.activityState)
-                    )
-                    break
-                }
-                self.enqueueActivityPushTokenUpload(activityID: activityID, tokenData: tokenData)
-            }
-        }
+        if activity.pushToken == nil { reportRegistration("waiting_for_token", activityID: activityID) }
+        observePushToken(activity)
 
         let contentTask: Task<Void, Never>?
         if #available(iOS 16.2, *) {
@@ -453,12 +435,73 @@ final class LiveActivitySyncService {
         }
 
         lock.lock()
-        activityPushTokenTasks[activityID] = pushTokenTask
         if let contentTask {
             activityContentTasks[activityID] = contentTask
         }
         activityStateTasks[activityID] = stateTask
         lock.unlock()
+    }
+
+    static func refreshWithRetry(
+        background: Bool, delay: Duration = .seconds(2), request: (Bool) async -> Data?
+    ) async -> Data? {
+        guard !Task.isCancelled else { return nil }
+        if let data = await request(false) { return data }
+        guard !background, !Task.isCancelled else { return nil }
+        do { try await Task.sleep(for: delay) } catch { return nil }
+        guard !Task.isCancelled else { return nil }
+        return await request(true)
+    }
+
+    static func registrationCheckDelay(_ check: Int) -> Int {
+        check == 0 ? 5 : (check == 1 ? 15 : 30)
+    }
+
+    @available(iOS 16.1, *)
+    private func observePushToken(_ activity: Activity<TopScoresLiveActivityAttributes>) {
+        let id = activity.id
+        lock.withLock {
+            guard observedActivityIDs.contains(id), !endedActivityIDs.contains(id) else { return }
+            activityPushTokenTasks[id]?.cancel()
+            activityPushTokenTasks[id] = Task(priority: .background) {
+                for await token in activity.pushTokenUpdates {
+                    guard !Task.isCancelled, Self.canUpdateActivity(in: activity.activityState) else { return }
+                    self.scheduleSharedWidgetDiagnosticsFlush()
+                    self.enqueueActivityPushTokenUpload(activityID: id, tokenData: token)
+                }
+            }
+        }
+    }
+
+    @available(iOS 16.1, *)
+    private func checkActivityRegistration() async {
+        // Re-fetch the ActivityKit handle instead of relying on the instance
+        // that originally subscribed. A missed callback can leave that instance stale.
+        for activity in Self.updatableActivities {
+            guard !Task.isCancelled else { return }
+            let id = activity.id
+            beginObserving(activity)
+            let token = activity.pushToken
+            let registered = lock.withLock { registeredActivityPushTokenHexByActivityID[id] }
+            if let token {
+                guard registered != Self.hexString(from: token) else { continue }
+                if await uploadActivityPushToken(activityID: id, tokenData: token) { continue }
+            } else if registered != nil {
+                continue
+            }
+            guard !Task.isCancelled, Self.canUpdateActivity(in: activity.activityState) else { continue }
+            observePushToken(activity)
+            reportRegistration("observer_restarted", activityID: id)
+        }
+    }
+
+    private func reportRegistration(_ stage: String, activityID: String?) {
+        Task(priority: .utility) {
+            guard let endpoint = await endpointURL(path: "live-activity/registration-diagnostics") else { return }
+            var payload: [String: Any] = ["stage": stage, "deviceToken": DeviceIdentity.currentToken]
+            if let activityID { payload["activityId"] = activityID }
+            await sendJSONRequest(url: endpoint, payload: payload, logContext: "registration-diagnostics")
+        }
     }
 
     private func stopObserving(activityID: String, cancelStateTask: Bool) {
@@ -521,12 +564,13 @@ final class LiveActivitySyncService {
                 )
                 #endif
                 if let tokenData = activity.pushToken {
-                    await uploadActivityPushToken(activityID: activity.id, tokenData: tokenData)
+                    await uploadActivityPushToken(activityID: activity.id, tokenData: tokenData, retryRegistered: activity.activityState == .stale)
                 }
             }
         }
 
-        let reconcileResponse = await requestLiveActivityReconcile()
+        let reportedToken = activeActivities.first?.pushToken
+        let reconcileResponse = await requestLiveActivityReconcile(activities: activeActivities)
         guard !Task.isCancelled else { return }
         // Re-check Activity.activities here rather than using the snapshot captured before
         // the HTTP call, in case a push-to-start arrived during the round-trip.
@@ -542,30 +586,64 @@ final class LiveActivitySyncService {
         )
         scheduleSharedWidgetDiagnosticsFlush()
 
-        if reconcileResponse.requiresActivityRestart, !currentActivities.isEmpty,
-           let contentState = reconcileResponse.startContentState ?? reconcileResponse.updateContentState {
-            diagnosticLog(
-                "[LiveActivitySync] Replacing %d activity(s) after server invalidated the activity push token",
-                currentActivities.count
-            )
-            for activity in currentActivities {
-                stopObserving(activityID: activity.id, cancelStateTask: true)
-                await activity.end(nil, dismissalPolicy: .immediate)
-                await uploadActivityEnded(activityID: activity.id, reason: "token_invalidated")
+        if let content = reconcileResponse.updateContentState ?? reconcileResponse.startContentState {
+            await updateForegroundActivities(currentActivities, contentState: content)
+            if currentActivities.isEmpty, reconcileResponse.startContentState != nil {
+                await startForegroundActivityIfNeeded(contentState: content)
+            } else if Self.shouldReplaceActivity(
+                requested: reconcileResponse.requiresActivityRestart,
+                reportedIDs: activeActivities.map(\.id),
+                currentIDs: currentActivities.map(\.id)
+            ), let activity = currentActivities.first,
+               await MainActor.run(body: { UIApplication.shared.applicationState == .active }),
+               !Task.isCancelled, activity.pushToken == reportedToken {
+                if reportedToken == nil {
+                    // Keep the refreshed card if ActivityKit refuses the replacement.
+                    await startForegroundActivityIfNeeded(contentState: content, replacingTokenlessID: activity.id)
+                } else {
+                    stopObserving(activityID: activity.id, cancelStateTask: true)
+                    await activity.end(nil, dismissalPolicy: .immediate)
+                    await uploadActivityEnded(activityID: activity.id, reason: "token_invalidated")
+                    await startForegroundActivityIfNeeded(contentState: content)
+                }
             }
-            await startForegroundActivityIfNeeded(contentState: contentState)
-        } else if let contentState = reconcileResponse.updateContentState,
-                  !currentActivities.isEmpty {
-            await updateForegroundActivities(currentActivities, contentState: contentState)
-        } else if currentActivities.isEmpty,
-                  let contentState = reconcileResponse.startContentState ?? reconcileResponse.updateContentState {
-            // If no activity is active and the server has live content, start one directly
-            // so push-to-start (which requires background) is not the only path.
-            await startForegroundActivityIfNeeded(contentState: contentState)
         }
+        scheduleRecoveryIfNeeded(waitingForRemoteStart: reconcileResponse.retryForegroundStart)
         #if DEBUG
         await fetchServerDebugState()
         #endif
+    }
+
+    static func shouldReplaceActivity(requested: Bool, reportedIDs: [String], currentIDs: [String]) -> Bool {
+        requested && reportedIDs.count == 1 && currentIDs == reportedIDs
+    }
+
+    // Give ActivityKit time to register. Limit automatic replacement to one
+    // follow-up per visit if the phone keeps returning tokenless activities.
+    @available(iOS 16.1, *)
+    private func scheduleRecoveryIfNeeded(waitingForRemoteStart: Bool) {
+        guard waitingForRemoteStart || Self.updatableActivities.contains(where: { $0.pushToken == nil }) else { return }
+        lock.withLock {
+            guard lastObservedScenePhase == .active, recoveryTask == nil, !attemptedRecoveryThisVisit else { return }
+            recoveryTask = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(130)) } catch { return }
+                guard let self, !Task.isCancelled,
+                      waitingForRemoteStart || Self.updatableActivities.contains(where: { $0.pushToken == nil }) else { return }
+                self.lock.withLock { self.attemptedRecoveryThisVisit = true }
+                self.reconcileOnForeground()
+            }
+        }
+    }
+
+    func refreshStaleActivityInBackground() async {
+        guard #available(iOS 16.1, *), !Task.isCancelled,
+              let activity = Self.updatableActivities.first(where: { $0.activityState == .stale || $0.pushToken == nil }) else { return }
+        if let token = activity.pushToken {
+            await uploadActivityPushToken(activityID: activity.id, tokenData: token, retryRegistered: true)
+        }
+        let response = await requestLiveActivityReconcile(activities: [activity], background: true)
+        guard !Task.isCancelled, let content = response.updateContentState else { return }
+        await updateForegroundActivities([activity], contentState: content)
     }
 
     // Ended activities can remain on the Lock Screen for four hours. Their
@@ -725,7 +803,7 @@ final class LiveActivitySyncService {
     }
 
     @discardableResult
-    private func uploadActivityPushToken(activityID: String, tokenData: Data) async -> Bool {
+    private func uploadActivityPushToken(activityID: String, tokenData: Data, retryRegistered: Bool = false) async -> Bool {
         let tokenHex = Self.hexString(from: tokenData)
         let uploadDecision = lock.withLock {
             if endedActivityIDs.contains(activityID) {
@@ -733,7 +811,7 @@ final class LiveActivitySyncService {
             }
             let alreadyRegistered =
                 registeredActivityPushTokenHexByActivityID[activityID] == tokenHex
-            let shouldUpload = lastUploadedActivityPushTokenHexByActivityID[activityID] != tokenHex
+            let shouldUpload = (retryRegistered && alreadyRegistered) || lastUploadedActivityPushTokenHexByActivityID[activityID] != tokenHex
             if shouldUpload {
                 lastUploadedActivityPushTokenHexByActivityID[activityID] = tokenHex
             }
@@ -750,6 +828,7 @@ final class LiveActivitySyncService {
             return uploadDecision.alreadyRegistered
         }
 
+        reportRegistration("token_available", activityID: activityID)
         guard let endpoint = await endpointURL(path: "live-activity/activity-token") else {
             lock.withLock {
                 if lastUploadedActivityPushTokenHexByActivityID[activityID] == tokenHex {
@@ -784,6 +863,7 @@ final class LiveActivitySyncService {
                 lock.withLock {
                     registeredActivityPushTokenHexByActivityID[activityID] = tokenHex
                 }
+                reportRegistration("registered", activityID: activityID)
                 return true
             }
             do { try await Task.sleep(nanoseconds: UInt64(attempt + 1) * 1_000_000_000) }
@@ -794,6 +874,7 @@ final class LiveActivitySyncService {
                 lastUploadedActivityPushTokenHexByActivityID.removeValue(forKey: activityID)
             }
         }
+        if !Task.isCancelled { reportRegistration("registration_failed", activityID: activityID) }
         return false
     }
 
@@ -861,22 +942,25 @@ final class LiveActivitySyncService {
     }
 
     @available(iOS 16.1, *)
-    private func requestLiveActivityReconcile() async -> ForegroundReconcileResponse {
+    private func requestLiveActivityReconcile(
+        activities activeActivities: [Activity<TopScoresLiveActivityAttributes>],
+        background: Bool = false
+    ) async -> ForegroundReconcileResponse {
         let emptyResponse = ForegroundReconcileResponse(
             updateContentState: nil,
             startContentState: nil,
-            requiresActivityRestart: false
+            requiresActivityRestart: false,
+            retryForegroundStart: false
         )
         guard let endpoint = await endpointURL(path: "live-activity/reconcile") else { return emptyResponse }
-        let activeActivities = Self.updatableActivities
         let payload: [String: Any] = [
             "deviceToken": DeviceIdentity.currentToken,
             "isDevelopmentBuild": await MainActor.run { NotificationManager.shared.isDevelopmentBuild },
             // Reconcile existing activities too. ActivityKit can retain stale content
             // after a missed APNs update, so a foreground refresh must not be limited
             // to the no-activity start path.
-            "force": true,
-            "trigger": "app_foreground",
+            "force": !background,
+            "trigger": background ? "activity_background_refresh" : "app_foreground",
             "activeActivityCount": activeActivities.count,
             "activeActivityIds": activeActivities.map { $0.id }
         ]
@@ -884,11 +968,22 @@ final class LiveActivitySyncService {
         diagnosticLog(
             "[LiveActivitySync] Reconcile request activeCount=%d force=%d ids=%@",
             activeActivities.count,
-            1,
+            background ? 0 : 1,
             activeActivities.map { $0.id }.joined(separator: ",")
         )
         #endif
-        guard let responseData = await sendJSONRequestReturningData(url: endpoint, payload: payload, logContext: "live-activity-reconcile") else {
+        let response = await Self.refreshWithRetry(background: background) { retry in
+            var request = payload
+            if retry {
+                let latest = Self.updatableActivities
+                request["activeActivityCount"] = latest.count
+                request["activeActivityIds"] = latest.map(\.id)
+                self.reportRegistration("refresh_retry", activityID: latest.first?.id)
+            }
+            return await self.sendJSONRequestReturningData(url: endpoint, payload: request, logContext: "live-activity-reconcile")
+        }
+        guard let responseData = response else {
+            if !Task.isCancelled { reportRegistration("refresh_failed", activityID: activeActivities.first?.id) }
             return emptyResponse
         }
         diagnosticLog("[LiveActivitySync] Reconcile response bytes=%d", responseData.count)
@@ -933,7 +1028,8 @@ final class LiveActivitySyncService {
         return ForegroundReconcileResponse(
             updateContentState: updateContentState,
             startContentState: startContentState,
-            requiresActivityRestart: requiresActivityRestart
+            requiresActivityRestart: requiresActivityRestart,
+            retryForegroundStart: json["retryForegroundStart"] as? Bool ?? false
         )
     }
 
@@ -970,7 +1066,10 @@ final class LiveActivitySyncService {
     }
 
     @available(iOS 16.1, *)
-    private func startForegroundActivityIfNeeded(contentState: TopScoresLiveActivityAttributes.ContentState) async {
+    private func startForegroundActivityIfNeeded(
+        contentState: TopScoresLiveActivityAttributes.ContentState,
+        replacingTokenlessID: String? = nil
+    ) async {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             diagnosticLog("[LiveActivitySync] Foreground start skipped: activities not enabled")
             await reportForegroundStartFailed(reason: "activities_not_enabled")
@@ -981,11 +1080,6 @@ final class LiveActivitySyncService {
         }
         guard isAppActive else {
             diagnosticLog("[LiveActivitySync] Foreground start skipped: app is not active")
-            lock.withLock {
-                pendingForegroundStartContentState = contentState
-            }
-            schedulePendingForegroundStartRetry()
-            await requestDeferredForegroundPushToStart(contentState: contentState)
             return
         }
 
@@ -1006,6 +1100,13 @@ final class LiveActivitySyncService {
             }
         }
 
+        let current = Self.updatableActivities
+        guard !Task.isCancelled else { return }
+        if let replacingTokenlessID {
+            guard current.count == 1, current[0].id == replacingTokenlessID, current[0].pushToken == nil else { return }
+        } else if !current.isEmpty {
+            return
+        }
         do {
             let attributes = TopScoresLiveActivityAttributes(appScope: "top-scores", startedAtEpochSeconds: Int(Date().timeIntervalSince1970))
             let sanitizedState = sanitizedContentState(contentState)
@@ -1030,18 +1131,15 @@ final class LiveActivitySyncService {
             )
             AppMetricsService.shared.fireActivity("live_activity_started", apiBaseURL: PreferencesStore.loadSnapshot().apiBaseURL)
             scheduleSharedWidgetDiagnosticsFlush()
-            lock.withLock {
-                pendingForegroundStartContentState = nil
-                pendingForegroundStartRetryTask?.cancel()
-                pendingForegroundStartRetryTask = nil
-            }
+            beginObserving(activity)
             await uploadActivityStarted(
                 activityID: activity.id,
                 generatedAtEpochSeconds: sanitizedState.generatedAtEpochSeconds,
                 contentState: sanitizedState
             )
-            // Register immediately — don't rely solely on activityUpdatesTask picking this up
-            beginObserving(activity)
+            if replacingTokenlessID != nil {
+                _ = await enforceSingleActiveActivity(among: Self.updatableActivities)
+            }
         } catch {
             diagnosticLog("[LiveActivitySync] Foreground start failed: %@", error.localizedDescription)
             await reportForegroundStartFailed(reason: error.localizedDescription)
@@ -1053,92 +1151,6 @@ final class LiveActivitySyncService {
             return staticForegroundActivityStaleAfter
         }
         return foregroundActivityStaleAfter
-    }
-
-    @available(iOS 16.1, *)
-    private func requestDeferredForegroundPushToStart(
-        contentState: TopScoresLiveActivityAttributes.ContentState
-    ) async {
-        guard let endpoint = await endpointURL(path: "live-activity/reconcile") else { return }
-        let activeActivities = Self.updatableActivities
-        let payload: [String: Any] = [
-            "deviceToken": DeviceIdentity.currentToken,
-            "isDevelopmentBuild": await MainActor.run { NotificationManager.shared.isDevelopmentBuild },
-            "force": true,
-            "trigger": "foreground_start_deferred",
-            "activeActivityCount": activeActivities.count,
-            "activeActivityIds": activeActivities.map { $0.id },
-        ]
-        #if DEBUG
-        diagnosticLog(
-            "[LiveActivitySync] Requesting deferred push-to-start after inactive foreground response activeCount=%d %@",
-            activeActivities.count,
-            Self.contentStateSummary(contentState)
-        )
-        #endif
-        await sendJSONRequest(url: endpoint, payload: payload, logContext: "live-activity-deferred-push-start")
-    }
-
-    @available(iOS 16.1, *)
-    private func retryPendingForegroundStartIfNeeded(
-        contentState: TopScoresLiveActivityAttributes.ContentState
-    ) async {
-        let shouldRetry = lock.withLock {
-            guard let pendingForegroundStartContentState else { return false }
-            return pendingForegroundStartContentState == contentState
-        }
-        guard shouldRetry else { return }
-        guard Self.updatableActivities.isEmpty else {
-            lock.withLock {
-                pendingForegroundStartContentState = nil
-            }
-            return
-        }
-        diagnosticLog("[LiveActivitySync] Retrying pending foreground start on active scene")
-        await startForegroundActivityIfNeeded(contentState: contentState)
-    }
-
-    private func schedulePendingForegroundStartRetry() {
-        let shouldSchedule = lock.withLock {
-            if pendingForegroundStartRetryTask != nil {
-                return false
-            }
-            return pendingForegroundStartContentState != nil
-        }
-        guard shouldSchedule else { return }
-
-        let task = Task(priority: .utility) { [weak self] in
-            guard let self else { return }
-            defer {
-                self.lock.withLock {
-                    self.pendingForegroundStartRetryTask = nil
-                }
-            }
-            for _ in 0..<120 {
-                guard !Task.isCancelled else { return }
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                guard !Task.isCancelled else { return }
-
-                let pendingContentState = self.lock.withLock { self.pendingForegroundStartContentState }
-                guard let pendingContentState else { return }
-
-                let isAppActive = await MainActor.run {
-                    UIApplication.shared.applicationState == .active
-                }
-                guard isAppActive else { continue }
-
-                guard #available(iOS 16.1, *) else { return }
-                if Self.updatableActivities.isEmpty {
-                    diagnosticLog("[LiveActivitySync] Retrying pending foreground start after delayed active transition")
-                    await self.startForegroundActivityIfNeeded(contentState: pendingContentState)
-                }
-                return
-            }
-        }
-
-        lock.withLock {
-            pendingForegroundStartRetryTask = task
-        }
     }
 
     private func reportForegroundStartFailed(reason: String) async {
@@ -1201,6 +1213,7 @@ final class LiveActivitySyncService {
 
     private func sendJSONRequestReturningData(url: URL, payload: [String: Any], logContext: String) async -> Data? {
         var request = URLRequest(url: url)
+        if logContext == "live-activity-reconcile" { request.timeoutInterval = 20 }
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -1232,6 +1245,9 @@ final class LiveActivitySyncService {
             diagnosticLog("[LiveActivitySync] %@ succeeded: HTTP %d bytes=%d", logContext, httpResponse.statusCode, data.count)
             return data
         } catch {
+            if logContext == "live-activity-reconcile", (error as? URLError)?.code == .timedOut {
+                reportRegistration("refresh_timeout", activityID: (payload["activeActivityIds"] as? [String])?.first)
+            }
             diagnosticLog("[LiveActivitySync] %@ failed: %@", logContext, error.localizedDescription)
             return nil
         }
@@ -1460,5 +1476,6 @@ final class LiveActivitySyncService {
     private init() {}
     func start() {}
     func reconcileOnForeground() {}
+    func refreshStaleActivityInBackground() async {}
 }
 #endif

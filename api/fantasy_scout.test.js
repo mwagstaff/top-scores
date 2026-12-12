@@ -306,3 +306,69 @@ test("worker returns both public squads and honours cancellation", async () => {
     w.close();
   }
 });
+
+test("personal rows freeze purchases, count hits once and preserve the submitted squad", async () => {
+  const data=sample(45),team={...own(data),spent:4,free:0,used:2};
+  const before=structuredClone(team);
+  const a=await plan(data,{team,advice:true,horizon:3,exact:3,maxHit:4});
+  assert.deepEqual(team,before);
+  assert.equal(a.rows[0].gain,0);
+  for(const row of a.rows){
+    const n=Number(row.id);
+    assert.equal(row.pick.moves.length,n);
+    assert.equal(row.pick.hit,4+4*n);
+    assert.equal(row.allowed,n<=1);
+    const squad=row.pick.ids.map(id=>data.players[id-1]);
+    assert.equal(row.weekly[1],bestXI(squad,1).points);
+    assert.equal(row.weekly[2],bestXI(squad,2).points);
+    assert.ok(Math.abs(row.total-a.rows[0].total-row.gain)<0.002);
+  }
+  assert.equal(a.rows.at(-1).id,"3");
+});
+test("Wildcard expires at the feed deadline, waives spent hits and respects competing chips",async()=>{
+  const data={...sample(45),expiry:{wildcard:15,bboost:15},chipDeadlines:{wildcard:"2027-01-01T18:30:00Z"}};
+  const team={...own(data),free:0,used:2,spent:4,chips:["wildcard"]};
+  const input={team,advice:true,horizon:3};
+  const a=await plan(data,input);
+  assert.equal(a.deadline,data.chipDeadlines.wildcard);
+  assert.match(a.detail,/expires this deadline/);
+  assert.equal(a.rows.at(-1).pick.hit,0);
+  assert.equal(a.rows.at(-1).next,1);
+  assert.equal((await plan(data,{...input,wildcard:"save"})).suggested,"0");
+  team.active="bboost";
+  assert.ok(!(await plan(data,input)).rows.some(r=>r.id==="wildcard"));
+});
+test("personal player preferences constrain purchases and captain independently of public picks",async()=>{
+  const data=sample(45),team=own(data);
+  const a=await plan(data,{team,advice:true,horizon:1,exclude:[2],captain:17});
+  assert.equal(a.rows[0].allowed,false);
+  const row=a.rows.find(r=>r.id==="1");
+  assert.equal(row.pick.captain,17);
+  assert.equal(row.pick.moves[0].out,2);
+  assert.equal(a.suggested,"1");
+});
+
+test("timing compares a later rebuild on the same horizon and stops at the current chip window",async()=>{
+  const data=sample(45),team={...own(data),chips:["wildcard"],free:0};
+  data.expiry={wildcard:16};
+  for(const p of data.players){
+    p.price=50;
+    p.weekly.forEach((week,i)=>{
+      week.play=1;
+      week.points=(i===0 ? p.id<=15 : p.id>15) ? 7 : 1;
+    });
+  }
+  team.sell=Object.fromEntries(team.ids.map(id=>[id,50]));
+  const input={team,advice:true,horizon:3};
+  const partial=await plan(data,{...input,quick:true});
+  assert.equal(partial.pending,true);
+  assert.equal(partial.suggested,undefined);
+  const advice=await plan(data,input);
+  assert.equal(advice.suggested,"0");
+  assert.match(advice.timing,/GW16/);
+  assert.equal(advice.rows[0].gain,0);
+  data.expiry.wildcard=15;
+  const last=await plan(data,input);
+  assert.equal(last.suggested,"wildcard");
+  assert.doesNotMatch(last.detail,/GW16/);
+});

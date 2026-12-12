@@ -3,6 +3,7 @@
 const fs = require("node:fs"),
   path = require("node:path");
 const { searches, change, select } = require("./run");
+const { alternatives, replay } = require("./alternatives");
 const { settle } = require("../score");
 
 function validate(s) {
@@ -110,12 +111,52 @@ function write(file, value, immutable = false) {
     fs.unlinkSync(tmp);
   }
 }
-async function record(dir, s, result, experts = {}) {
+// Independent immutable files allow adding experiments to an already frozen revision.
+async function capture(dir, key, s, fetchInput) {
+  const folder = path.join(dir, "alternatives");
+  fs.mkdirSync(folder, { recursive: true });
+  let forecast;
+  const load = () => (forecast ??= fetchInput().then((doc) => replay(s, doc)));
+  const picks = {},
+    evidence = {};
+  for (const [name, calculate] of Object.entries(alternatives)) {
+    try {
+      const file = path.join(folder, key + "-" + name + ".json");
+      if (!fs.existsSync(file)) {
+        const pick = await calculate(s, load);
+        write(
+          file,
+          { key, deadline: s.deadline, published: s.standard, pick, generated: new Date().toISOString() },
+          true,
+        );
+      }
+      const saved = JSON.parse(fs.readFileSync(file));
+      if (
+        saved.key !== key ||
+        saved.deadline !== s.deadline ||
+        !sameTeam(saved.published, s.standard) ||
+        !Number.isFinite(Date.parse(saved.generated))
+      )
+        throw Error("Alternative archive mismatch");
+      picks[name] = saved.pick;
+      evidence[name] = {
+        generated: saved.generated,
+        preDeadline: Date.parse(saved.generated) < Date.parse(s.deadline),
+      };
+    } catch (e) {
+      evidence[name] = { error: e.message };
+      console.error(key, name, e.message);
+    }
+  }
+  return { picks, evidence };
+}
+async function record(dir, s, result, experts = {}, fetchInput) {
   validate(s);
   // The publisher refreshes updated even when the hashed inputs and picks are identical.
   const key = [s.season, s.weeks[0], s.revision].join("-");
   if (!/^[a-zA-Z0-9_-]+$/.test(key)) throw Error("Invalid archive key");
   fs.mkdirSync(dir, { recursive: true });
+  const extra = fetchInput ? await capture(dir, key, s, fetchInput) : null;
   const file = path.join(dir, key + ".json");
   if (!fs.existsSync(file)) {
     // Preserve evidence from earlier versions that keyed by publication time.
@@ -132,8 +173,10 @@ async function record(dir, s, result, experts = {}) {
     !sameTeam(frozen.picks.published, s.standard)
   )
     throw Error("Archived picks disagree with publication");
+  if (extra) Object.assign(frozen.picks, extra.picks);
   const info = {
     key,
+    ...(extra && { alternatives: extra.evidence }),
     experts: Object.fromEntries(
       Object.entries(experts).map(([source, { history, ...status }]) => [
         source,
@@ -171,8 +214,9 @@ function totals(reports) {
       row.vsPublishedXI += expert.vsPublishedXI;
       row[expert.vsPublishedXI > 0 ? "wins" : expert.vsPublishedXI < 0 ? "losses" : "ties"]++;
     }
-    const group = r.preDeadline ? out.prospective : out.retrospective;
     for (const [name, v] of Object.entries(r.scores)) {
+      const early = r.alternatives?.[name]?.preDeadline ?? r.preDeadline;
+      const group = early ? out.prospective : out.retrospective;
       const row = (group[name] ??= { weeks: 0, points: 0, vsPublished: 0, wins: 0, ties: 0, losses: 0 });
       const delta = v.score - r.scores.published.score;
       row.weeks++;
@@ -211,8 +255,13 @@ async function refresh(db, dir, cache) {
           } catch (e) {
             console.error(id, "Expert file unavailable", e.message);
           }
-        const report = await record(dir, s, r, experts);
-        cache.set(id, { token, report });
+        const report = await record(dir, s, r, experts, () =>
+          db
+            .collection("fantasy_scout_projections")
+            .findOne({ _id: id + "-" + s.revision }, { promoteBuffers: true }),
+        );
+        const incomplete = Object.values(report.alternatives).some((v) => v.error);
+        cache.set(id, { token: incomplete ? null : token, report });
         console.log(id, report.status, report.key, report.preDeadline ? "pre-deadline" : "retrospective");
       }
       reports.push(cache.get(id).report);

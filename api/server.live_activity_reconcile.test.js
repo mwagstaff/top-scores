@@ -87,3 +87,29 @@ test("non-foreground reconcile preserves the existing server activity behavior",
     }
   );
 });
+
+test("foreground repairs only the same persistently tokenless activity, even with an overlapping start", () => {
+  const nowMs = Date.parse("2026-12-08T21:04:00Z");
+  const state = { currentActivityId: "local", lastStartAt: "2026-12-08T18:13:07Z" };
+  const decide = (changes = {}, ids = ["local"]) => liveActivityForegroundReconcileDecision({
+    trigger: "app_foreground", reportedActiveCount: ids.length, reportedActiveActivityIds: ids,
+    liveActivity: { ...state, ...changes }, nowMs, hasFreshPendingStart: true,
+  });
+  assert.equal(decide().requiresActivityRestart, true);
+  assert.equal(decide().shouldSuppressForegroundStart, false);
+  assert.equal(decide({ currentActivityPushToken: "registered" }).requiresActivityRestart, false);
+  assert.equal(decide({ lastStartAt: new Date(nowMs - 119000).toISOString() }).requiresActivityRestart, false);
+  assert.equal(decide({}, ["other"]).requiresActivityRestart, false);
+  assert.equal(decide({}, ["local", "other"]).requiresActivityRestart, false);
+  assert.equal(decide({ lastStartAt: null }).requiresActivityRestart, false);
+});
+
+test("background refresh prepares scores without starting or replacing an activity", () => {
+  const result = liveActivityForegroundReconcileDecision({
+    trigger: "activity_background_refresh", reportedActiveCount: 1,
+    reportedActiveActivityIds: ["old"], invalidatedActivityId: "old", hasFreshPendingStart: true,
+  });
+  assert.equal(result.shouldPrepareForegroundContent, true);
+  assert.equal(result.shouldSuppressForegroundStart, true);
+  assert.equal(result.requiresActivityRestart, false);
+});

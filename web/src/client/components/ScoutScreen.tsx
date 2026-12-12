@@ -16,6 +16,7 @@ import {
   replacePlayer,
   signed,
   toggle,
+  type Advice,
   type History,
   type ExpertTotals,
   type Manager,
@@ -27,8 +28,21 @@ import {
   type Team,
 } from "../scout";
 import { PageMeta } from "./PageMeta";
-import { SquadPitch, PitchCard, PlayerPanel } from "./FantasyScreen";
+import { PlayerPortrait, SquadPitch, PitchCard, ScoutPlayerPanel } from "./FantasyScreen";
 import "../scout.css";
+function CalculationStatus({ children }: { children: ReactNode }) {
+  return (
+    <span role="status" className="sc-calculation">
+      <span aria-hidden="true" />
+      {children}
+    </span>
+  );
+}
+
+function lineupTabTitle(title: string) {
+  return title === "Best existing XI" || title === "Your team" ? "Current team" : title;
+}
+
 function playLabel(p: number) {
   return p >= 0.95
     ? "Almost certain to play"
@@ -387,21 +401,35 @@ function ExpertScores({ totals, weekly }: { totals?: ExpertTotals; weekly?: Hist
   return (
     <span className="sc-experts">
       {(["FFScout", "PL"] as const).map((key) => {
-        const total = totals?.[key], week = weekly?.[key], score = total ?? week;
+        const total = totals?.[key],
+          week = weekly?.[key],
+          score = total ?? week;
         return (
           <span className="sc-expert" key={key}>
             <span>
               <strong>{key === "FFScout" ? "Fantasy Football Scout" : "Premier League Scout"}</strong>
-              {total && <small>{total.weeks} shared {total.weeks === 1 ? "week" : "weeks"}
-                {total.retrospective > 0 && ` · ${total.retrospective} captured after deadline`}</small>}
+              {total && (
+                <small>
+                  {total.weeks} shared {total.weeks === 1 ? "week" : "weeks"}
+                  {total.retrospective > 0 && ` · ${total.retrospective} captured after deadline`}
+                </small>
+              )}
               {week?.retrospective && <small>Captured after deadline</small>}
             </span>
             {score?.scout != null && score.expert != null ? (
               <span className="sc-expert-points">
-                <span>Top Scores <b>{score.scout}</b></span>
-                <span>Expert <b>{score.expert}</b></span>
+                <span>
+                  Top Scores <b>{score.scout}</b>
+                </span>
+                <span>
+                  Expert <b>{score.expert}</b>
+                </span>
               </span>
-            ) : <small>{week ? "Awaiting final points" : totals ? "No shared results yet" : "No selection recorded"}</small>}
+            ) : (
+              <small>
+                {week ? "Awaiting final points" : totals ? "No shared results yet" : "No selection recorded"}
+              </small>
+            )}
           </span>
         );
       })}
@@ -481,7 +509,10 @@ function Performance({
       {totals && rows.length > 0 && (
         <section className="sc-expert-season">
           <h3>Expert comparisons</h3>
-          <p>Season totals include only weeks with both teams recorded. We count the starting XI without captain bonuses or substitutions.</p>
+          <p>
+            Season totals include only weeks with both teams recorded. We count the starting XI without
+            captain bonuses or substitutions.
+          </p>
           <ExpertScores totals={totals} />
         </section>
       )}
@@ -501,7 +532,12 @@ function Performance({
               (scores[r.gw] != null
                 ? " · You " + scores[r.gw] + " (" + signed(r.score - scores[r.gw]) + ")"
                 : "")}
-          {r.experts && <span className="sc-expert-week"><strong>Starting XI</strong><ExpertScores weekly={r.experts} /></span>}
+          {r.experts && (
+            <span className="sc-expert-week">
+              <strong>Starting XI</strong>
+              <ExpertScores weekly={r.experts} />
+            </span>
+          )}
         </button>
       ))}
     </section>
@@ -513,7 +549,7 @@ const sections = [
   ["captain", "Captain and chips", "Compare captains and chip timing"],
   ["settings", "Squad settings", "Edit your team and customise Scout picks"],
 ] as const;
-const tabNames = ["Scout", "Mine", "Best XI", "Transfers"];
+
 export default function ScoutScreen({
   sync,
   active,
@@ -531,7 +567,10 @@ export default function ScoutScreen({
       archive ? base + "/history/" + archive.gw + "?season=" + archive.season : null,
       refresh,
     );
-  const past = useRead<{ rows: History[]; expertTotals?: ExpertTotals }>(history || archive ? base + "/history" : null, refresh);
+  const past = useRead<{ rows: History[]; expertTotals?: ExpertTotals }>(
+    history || archive ? base + "/history" : null,
+    refresh,
+  );
   const personal = useRead<Manager>(manager ? base + "/manager/" + manager : null, refresh);
   const share = useRead<Share>(
     sync.connected ? "/api/fpl-sync/scout" : null,
@@ -626,15 +665,20 @@ export default function ScoutScreen({
         {latest.data && Date.parse(latest.data.deadline) <= Date.now() ? (
           <p>Deadline passed. Waiting for the next gameweek.</p>
         ) : latest.data && waiting ? (
-          active && !history && !archive && (
+          active &&
+          !history &&
+          !archive && (
             <section className="fpl-update sc-waiting">
               <div className="sc-stands" aria-hidden="true">
                 <img src="/scout-stands.webp" width="1056" height="704" alt="" />
               </div>
               <div role="status">
                 <h2>The Scout is in the stands</h2>
-                <p>Our Scout is watching this week’s matches and taking notes.<br />
-                  Check back closer to Gameweek {latest.data.weeks[0]} for the latest picks.</p>
+                <p>
+                  Our Scout is watching this week’s matches and taking notes.
+                  <br />
+                  Check back closer to Gameweek {latest.data.weeks[0]} for the latest picks.
+                </p>
               </div>
               <Link to="/fpl">Back to FPL</Link>
             </section>
@@ -642,6 +686,7 @@ export default function ScoutScreen({
         ) : latest.data ? (
           <Board
             key={[manager, latest.data.season, latest.data.weeks[0], !!shared].join("-")}
+            preferences={sync.preferences}
             data={latest.data}
             active={active}
             archive={false}
@@ -652,7 +697,7 @@ export default function ScoutScreen({
             reload={() => setRefresh((v) => v + 1)}
           />
         ) : (
-          !latest.error && <p role="status">Loading Scout…</p>
+          !latest.error && <CalculationStatus>Loading Scout…</CalculationStatus>
         )}
       </div>
       {active &&
@@ -660,18 +705,24 @@ export default function ScoutScreen({
         (old.data ? (
           <Board
             key={old.data.revision}
+            preferences={sync.preferences}
+            previousSeason={old.data.season !== latest.data?.season}
             data={old.data}
             archive
             ready
             reload={() => setRefresh((v) => v + 1)}
           />
+        ) : old.error ? (
+          <p role="status">{old.error}</p>
         ) : (
-          <p role="status">{old.error || "Loading selection…"}</p>
+          <CalculationStatus>Loading selection…</CalculationStatus>
         ))}
     </div>
   );
 }
 function Board({
+  preferences: fantasyPreferences,
+  previousSeason = false,
   active = true,
   data,
   archive,
@@ -681,6 +732,8 @@ function Board({
   ready,
   reload,
 }: {
+  preferences: ReturnType<typeof useFantasyPreferences>["preferences"];
+  previousSeason?: boolean;
   data: Snapshot;
   active?: boolean;
   archive: boolean;
@@ -753,7 +806,74 @@ function Board({
       c.abort();
     };
   }, [body, archive, ready, needs, attempt]);
-  const valid = team && plan?.revision === data.revision && !error ? plan : undefined;
+  const [span, setSpan] = useState(3),
+    [exact, setExact] = useState("auto"),
+    [maxHit, setMaxHit] = useState(0),
+    [wildcard, setWildcard] = useState("auto"),
+    [chosen, choose] = useState<string>(),
+    [sheet, setSheet] = useState<"Compare plans" | "Customise plan" | "Review plan">(),
+    [preferences, prefer] = useState(emptyLocks),
+    [personal, setPersonal] = useState(false),
+    [compact, setCompact] = useState(false),
+    [answer, setAnswer] = useState<{ key: string; value?: Advice; error?: string }>();
+  const query = JSON.stringify({
+    revision: data.revision,
+    team,
+    advice: true,
+    horizon: span,
+    maxHit,
+    wildcard,
+    exact: exact === "auto" ? undefined : Number(exact),
+    ...preferences,
+  });
+  useEffect(() => {
+    if (!team || archive || !ready) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const fetchAdvice = async (quick: boolean) => {
+          const response = await fetch(base + "/plan", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...JSON.parse(query), quick }),
+            signal: controller.signal,
+            cache: "no-store",
+          });
+          const value = await response.json();
+          if (response.status === 409) reload();
+          if (!response.ok || !value.rows || value.revision !== data.revision)
+            throw Error(value.error || "Transfer comparisons are unavailable.");
+          if (!controller.signal.aborted) setAnswer({ key: query, value });
+          return value as Advice;
+        };
+        const initial = await fetchAdvice(true);
+        if (initial.pending && !controller.signal.aborted) await fetchAdvice(false);
+      } catch (e) {
+        if (!controller.signal.aborted)
+          setAnswer((old) => ({
+            key: query,
+            value: old?.key === query ? old.value : undefined,
+            error: (e as Error).message,
+          }));
+      }
+    }, 160);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query, archive, ready, attempt]);
+  const response = answer?.key === query ? answer : undefined,
+    advice = response?.value;
+  const wanted =
+    team?.active === "wildcard" || team?.active === "freehit"
+      ? team.active
+      : (chosen ?? (wildcard === "now" ? "wildcard" : exact === "auto" ? advice?.suggested : exact));
+  const row =
+    advice?.rows.find((r) => r.id === wanted) ?? advice?.rows.find((r) => r.id === advice.suggested);
+  const suggested = row?.id === advice?.suggested;
+  const period = "GW" + data.weeks[0] + ((advice?.span || 1) > 1 ? "–" + data.weeks[advice!.span - 1] : "");
+  const closeSheet = () => setSheet(undefined);
+  const valid = team && !waiting && plan?.revision === data.revision && !error ? plan : undefined;
   const scout = archive
     ? data.standard
     : custom || mode === "mine"
@@ -763,8 +883,9 @@ function Board({
       : data[mode === "unlimited" ? "unlimited" : "standard"];
   const choices: [string, Pick | undefined][] = [
     ["Scout picks", scout],
-    ["Your team", valid?.current],
-    ["Best existing XI", valid?.best],
+    ["With recommendations", row?.pick],
+    ["Your team", advice?.current ?? valid?.current],
+    ["Best existing XI", advice?.best ?? valid?.best],
     ["Recommended transfers", valid?.plans[0]],
   ];
   const extra: [string, Pick][] = [
@@ -775,7 +896,6 @@ function Board({
     pick = current?.[1] || scout,
     label = current?.[0] || "Scout picks";
   const week = valid?.plans.indexOf(pick) ?? -1;
-  const [profile, showProfile] = useState<number>();
   const selected = typeof dialog === "number" ? player(dialog) : undefined;
   const [params, navigate] = useSearchParams();
   const section = archive ? undefined : sections.find(([id]) => id === params.get("view"));
@@ -786,7 +906,6 @@ function Board({
   useEffect(() => {
     if (!active) {
       open(undefined);
-      showProfile(undefined);
       return;
     }
     if (previousPage.current === page) return;
@@ -837,6 +956,132 @@ function Board({
       </small>
     </>
   );
+  const wildcardSetting = wildcard !== "auto" && (
+    <div className="sc-controls">
+      <strong>Custom setting · {wildcard === "save" ? "Save Wildcard" : "Use Wildcard now"}</strong>
+      <button
+        onClick={() => {
+          setWildcard("auto");
+          choose(undefined);
+        }}
+      >
+        Remove Wildcard setting
+      </button>
+    </div>
+  );
+  const comparison = advice && (
+    <section className="sc-block">
+      <h3>Compare your options</h3>
+      <small>{period} · Net vs rolling · No later transfers</small>
+      <div className="sc-option">
+        <span>This week</span>
+        <span>Extra hit</span>
+        <span>GW{data.weeks[0]}</span>
+        <span>Total</span>
+        <span>Gain</span>
+      </div>
+      {advice.rows.map((r) => (
+        <button
+          className="sc-option"
+          key={r.id}
+          aria-pressed={row === r}
+          onClick={() => {
+            choose(r.id);
+            preview("With recommendations");
+            closeSheet();
+          }}
+        >
+          <span>
+            {r.label}
+            {r.id === advice.suggested && <small>Suggested</small>}
+            {!r.allowed && <small>Preview only</small>}
+          </span>
+          <span>{-r.extra}</span>
+          <span>{r.pick.points.toFixed(1)}</span>
+          <b>{r.total.toFixed(1)}</b>
+          <b>{signed(r.gain)}</b>
+        </button>
+      ))}
+      <p>{advice.reason}</p>
+      <small>Best XI and captain each week · Current prices · Check availability before the deadline.</small>
+    </section>
+  );
+  const activeLocks = personal ? preferences : locks;
+  const changeLocks = (next: typeof locks) => {
+    if (personal) {
+      prefer(next);
+      open(undefined);
+    } else setLocks(next);
+  };
+  const scoutDetails = selected && (
+    <section className="sc-block" aria-label="Scout forecast">
+      <h3>Scout forecast</h3>
+      <p>
+        {selected.club} · {positions[selected.pos]} · {money(selected.price)} · {selected.confidence}{" "}
+        confidence
+      </p>
+      <p>{playLabel(selected.weekly[0].play)}</p>
+      <ul>
+        {selected.reasons
+          .filter((s) => !s.endsWith(" availability estimate"))
+          .map((s) => (
+            <li key={s}>{s}</li>
+          ))}
+      </ul>
+      {selected.details.map((f, i) => (
+        <div className="sc-block" key={i}>
+          <strong>
+            GW{f.gw} · {f.opponent} · {f.points.toFixed(1)} pts
+          </strong>
+          <p>
+            {f.minutes} expected minutes · {pct(f.clean)} team clean sheet
+            {f.win != null ? " · " + pct(f.win) + " win" : ""} · {f.role}
+          </p>
+          <small>
+            Form {f.form || "—"} vs {f.opposition || "—"} ·{" "}
+            {f.fallback ? "FPL estimate" : f.forecast ? "BSD forecast" : "Team form estimate"}
+          </small>
+        </div>
+      ))}
+      {!archive && (
+        <>
+          <h3>{personal ? "Transfer preferences" : "Customise Scout picks"}</h3>
+          <button onClick={() => setPersonal(!personal)}>
+            {personal ? "Edit Scout picks" : "Edit transfer preferences"}
+          </button>
+          <div className="sc-controls">
+            {(["locked", "start", "exclude"] as const).map((k) => (
+              <button
+                key={k}
+                aria-pressed={activeLocks[k].includes(selected.id)}
+                onClick={() => changeLocks({ ...activeLocks, [k]: toggle(activeLocks[k], selected.id) })}
+              >
+                {{ locked: "Lock in squad", start: "Lock in XI", exclude: "Exclude" }[k]}
+              </button>
+            ))}
+            <button
+              aria-pressed={activeLocks.captain === selected.id}
+              onClick={() =>
+                changeLocks({
+                  ...activeLocks,
+                  captain: activeLocks.captain === selected.id ? undefined : selected.id,
+                })
+              }
+            >
+              Make captain
+            </button>
+          </div>
+          <h3>Alternatives</h3>
+          <Search
+            players={data.players.filter(
+              (p) => p.pos === selected.pos && p.available && p.id !== selected.id,
+            )}
+            choose={open}
+          />
+        </>
+      )}
+    </section>
+  );
   return (
     <>
       {archive && (
@@ -880,7 +1125,7 @@ function Board({
                 {w}
               </p>
             ))}
-            {waiting && <p role="status">Updating recommendations…</p>}
+            {waiting && <CalculationStatus>Updating recommendations…</CalculationStatus>}
             {error && (
               <p role="alert">
                 {error} Showing the last available selection.{" "}
@@ -894,30 +1139,47 @@ function Board({
             <section className="sc-main" aria-label="Line-up">
               {!archive && (
                 <div className="sc-tabs" role="group" aria-label="Choose line-up">
-                  {choices.map(([title, option], i) => (
-                    <button
-                      key={title}
-                      aria-pressed={label === title}
-                      title={option ? title : "Enter squad details for " + title}
-                      aria-label={
-                        title +
-                        (option
-                          ? ", " + option.points.toFixed(1) + " projected points"
-                          : ", enter squad details")
-                      }
-                      disabled={!option && (!ready || waiting)}
-                      onClick={() => {
-                        select(title);
-                        if (!option) open("edit");
-                      }}
-                    >
-                      <span>{tabNames[i]}</span>
-                      <strong>{option?.points.toFixed(1) ?? "—"}</strong>
-                    </button>
-                  ))}
+                  {choices
+                    .filter(([title]) =>
+                      [
+                        "Scout picks",
+                        view === "Your team" ? "Your team" : "Best existing XI",
+                        "With recommendations",
+                      ].includes(title),
+                    )
+                    .map(([title, option]) => (
+                      <button
+                        key={title}
+                        aria-pressed={
+                          label === title || (title === "With recommendations" && label === "Recommended transfers")
+                        }
+                        title={option ? lineupTabTitle(title) : "Enter squad details for " + lineupTabTitle(title)}
+                        aria-label={
+                          lineupTabTitle(title) +
+                          (option
+                            ? ", " + option.points.toFixed(1) + " projected points"
+                            : ", enter squad details")
+                        }
+                        disabled={!option && (!ready || waiting)}
+                        onClick={() => {
+                          select(title);
+                          if (!option) open("edit");
+                        }}
+                      >
+                        <span>
+                          {lineupTabTitle(title)}
+                        </span>
+                        <strong>{option?.points.toFixed(1) ?? "—"}</strong>
+                      </button>
+                    ))}
                 </div>
               )}
 
+              {(label === "Best existing XI" || label === "Your team") && (
+                <button onClick={() => select(label === "Your team" ? "Best existing XI" : "Your team")}>
+                  {label === "Your team" ? "Show best XI" : "Show submitted line-up"}
+                </button>
+              )}
               <Pitch
                 label={custom && label === "Scout picks" ? "Custom Scout picks" : label}
                 table={table}
@@ -925,7 +1187,10 @@ function Board({
                 data={data}
                 pick={pick}
                 week={Math.max(0, week)}
-                open={open}
+                open={(id) => {
+                  setPersonal(label !== "Scout picks");
+                  open(id);
+                }}
               />
               {pick.moves?.map((m) => (
                 <p className="sc-change" key={m.in}>
@@ -933,8 +1198,199 @@ function Board({
                 </p>
               ))}
 
+              {row?.pick.moves?.map((m) => (
+                <section className="sc-block" key={m.in}>
+                  <h3>Why {name(m.in)}?</h3>
+                  {[m.out, m.in].map((id) => (
+                    <p key={id}>
+                      <b>{name(id)}</b> ·{" "}
+                      {data.weeks
+                        .slice(0, advice?.span)
+                        .map(
+                          (g, j) =>
+                            "GW" +
+                            g +
+                            " " +
+                            (player(id)
+                              .details.filter((f) => f.gw === g)
+                              .map((f) => f.opponent)
+                              .join("/") || "Blank") +
+                            " " +
+                            player(id).weekly[j].points.toFixed(1),
+                        )
+                        .join(" · ")}
+                    </p>
+                  ))}
+                </section>
+              ))}
               {archive && <ScoreBreakdown pick={pick} />}
             </section>
+            {!archive && (
+              <aside className="sc-adviser">
+                <div className="sc-line">
+                  {team && (
+                    <button
+                      className="sc-compact"
+                      aria-label={compact ? "Expand plan" : "Collapse plan"}
+                      aria-expanded={!compact}
+                      onClick={() => setCompact(!compact)}
+                    >
+                      {compact ? "▾" : "▴"}
+                    </button>
+                  )}
+                  <strong>Your squad</strong>
+                  <button onClick={() => open("edit")}>Edit squad</button>
+                </div>
+                <div className={compact ? "sc-wide" : ""}>
+                  {!team && <Link to="/fpl/settings">Add my FPL team</Link>}
+                  <small>{source || "Link your FPL team or enter your squad for transfer advice."}</small>
+                  {team && (
+                    <p>
+                      {team.free ?? "?"} free {team.free === 1 ? "transfer" : "transfers"} ·{" "}
+                      {team.bank == null ? "Check bank" : money(team.bank) + " in the bank"}
+                    </p>
+                  )}
+                  {advice?.pending && !response?.error && <CalculationStatus>Checking Wildcard timing…</CalculationStatus>}
+                  {team && !response && <CalculationStatus>Comparing transfers and chip timing…</CalculationStatus>}
+                  {response?.error && (
+                    <p role="alert">
+                      {response.error}{" "}
+                      <button
+                        onClick={() => {
+                          setAnswer(undefined);
+                          retry((x) => x + 1);
+                        }}
+                      >
+                        Retry
+                      </button>
+                    </p>
+                  )}
+                  {advice?.notes.map((note) => (
+                    <p key={note}>{note}</p>
+                  ))}
+                  {row && (
+                    <>
+                      <div className="sc-line">
+                        <div>
+                          <small>
+                            {suggested
+                              ? wildcard === "save"
+                                ? "SUGGESTED WITH YOUR WILDCARD SETTING"
+                                : "SCOUT RECOMMENDS"
+                              : "YOUR PREVIEW"}
+                          </small>
+                          <h2>{row.id === "0" ? "Make no more transfers this week" : row.label}</h2>
+                        </div>
+                        <div>
+                          <strong className="sc-gain">{signed(row.gain)} pts</strong>
+                        </div>
+                      </div>
+                      <p>
+                        GW{data.weeks[0]} projection <strong>{row.pick.points.toFixed(1)} pts</strong>
+                        {(advice?.span ?? 1) > 1 && (
+                          <> · {period} total <strong>{row.total.toFixed(1)} pts</strong></>
+                        )}
+                      </p>
+                      <p>
+                        {signed(row.gain)} pts over {period} compared with keeping your current squad,
+                        making no further transfers and choosing your best lineup each week.
+                      </p>
+                      {row.id === "0" && (
+                        <p>
+                          Keep your current players. You’ll have {row.next} free{" "}
+                          {row.next === 1 ? "transfer" : "transfers"} next gameweek.
+                        </p>
+                      )}
+                      {row.id === "0" && advice?.current && (
+                        <small>
+                          {row.pick.ids
+                            .slice(0, 11)
+                            .filter((id) => !advice.current.ids.slice(0, 11).includes(id))
+                            .map((id) => "Start " + name(id))
+                            .concat(
+                              advice.current.ids
+                                .slice(0, 11)
+                                .filter((id) => !row.pick.ids.slice(0, 11).includes(id))
+                                .map((id) => "Bench " + name(id)),
+                            )
+                            .join(" · ")}
+                        </small>
+                      )}
+                      {row.id === "wildcard" && (
+                        <p>
+                          Your Wildcard uses your bank, selling prices and player preferences over {period}.
+                          The default Scout picks use £100m for GW{data.weeks[0]} alone.
+                        </p>
+                      )}
+                      {row.pick.moves?.map((m) => (
+                        <div className="sc-swap" key={m.in}>
+                          {[m.out, m.in].map((id, j) => (
+                            <button
+                              key={id}
+                              onClick={() => {
+                                setPersonal(true);
+                                open(id);
+                              }}
+                            >
+                              <PlayerPortrait player={{ code: player(id).code, web_name: name(id) }} />
+                              <span>
+                                <small>{j ? "IN" : "OUT"}</small>
+                                <b>{name(id)}</b>
+                                <small>
+                                  {player(id).club} · {money(j ? m.buy : m.sale)}
+                                </small>
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      ))}
+                      <p>
+                        {row.pick.moves?.length || 0} {row.pick.moves?.length === 1 ? "move" : "moves"} ·{" "}
+                        {row.extra ? row.extra + "-point extra hit" : "No extra hit"}
+                        {(row.pick.hit ?? 0) > row.extra &&
+                          " · " + ((row.pick.hit ?? 0) - row.extra) + " points already deducted"}{" "}
+                        · {money(row.pick.bank!)} left · {row.next} free next week
+                      </p>
+                      {suggested && <p className="sc-wide">{advice?.summary}</p>}
+                      <small className={row.id === "0" ? "" : "sc-wide"}>
+                        Captain {name(row.pick.captain)} · Vice {name(row.pick.vice)}
+                      </small>
+                      <div className="sc-controls sc-actions">
+                        <button className="sc-primary sc-wide" onClick={() => preview("With recommendations")}>
+                          Preview on pitch
+                        </button>
+                        <button onClick={() => setSheet("Review plan")}>Review plan</button>
+                      </div>
+                    </>
+                  )}
+                  <div className="sc-controls">
+                    <button className="sc-compact sc-primary" onClick={() => setSheet("Compare plans")}>
+                      Compare plans
+                    </button>
+                    <button onClick={() => setSheet("Customise plan")}>Customise</button>
+                  </div>
+                  <div className="sc-wide">{comparison}</div>
+                </div>
+                {compact && row && (
+                  <button className="sc-compact" onClick={() => setSheet("Review plan")}>
+                    {row.label} · {signed(row.gain)} pts
+                  </button>
+                )}
+                {wildcardSetting}
+                <strong className="sc-timing">{advice?.timing}</strong>
+                {advice?.expiry && (
+                  <p className="sc-expiry">
+                    {advice.expiry === data.weeks[0] ? "Last chance · " : ""}Use by GW{advice.expiry}{" "}
+                    {advice.deadline &&
+                      new Date(advice.deadline).toLocaleString(undefined, {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })}
+                  </p>
+                )}
+                <small className="sc-wide">{advice?.detail}</small>
+              </aside>
+            )}
             {!archive && (
               <nav className="sc-tools" aria-label="Scout tools">
                 {sections.map(([id, title, description]) => (
@@ -951,7 +1407,6 @@ function Board({
                     Enter squad to compare
                   </button>
                 )}
-                {team && <small>{source}</small>}
               </nav>
             )}
           </div>
@@ -966,7 +1421,9 @@ function Board({
                   className="sc-choice"
                   key={title}
                   disabled={!p}
-                  aria-pressed={label === title}
+                  aria-pressed={
+                    label === title || (title === "With recommendations" && label === "Recommended transfers")
+                  }
                   onClick={() => preview(title)}
                 >
                   <span>
@@ -1018,7 +1475,9 @@ function Board({
                 {team ? "Edit planning inputs" : "Enter squad"}
               </button>
               {manual && <button onClick={() => edit(undefined)}>Discard edits</button>}
-              <Link to="/fpl/settings" state={{ fromFpl: true }}>Team settings</Link>
+              <Link to="/fpl/settings" state={{ fromFpl: true }}>
+                Team settings
+              </Link>
             </div>
             {share?.device && (
               <small>
@@ -1044,7 +1503,13 @@ function Board({
                   <option value="unlimited">Unlimited</option>
                 </select>
               </label>
-              <button disabled={!ready} onClick={() => open("search")}>
+              <button
+                disabled={!ready}
+                onClick={() => {
+                  setPersonal(false);
+                  open("search");
+                }}
+              >
                 Find a player
               </button>
               <button onClick={reset}>Reset Scout picks</button>
@@ -1149,20 +1614,28 @@ function Board({
                     Gains include transfer costs. Wildcard compares permanent rebuilds, Free Hit lasts one
                     week, and later chip gains are estimates for known fixtures.
                   </small>
-                  {valid.chips.map((c) => (
-                    <div className="sc-block" key={c.chip}>
-                      <button onClick={() => preview(chipName(c.chip))}>
-                        {chipName(c.chip)} · {c.use ? "Use now" : "Save"} · {signed(c.gain)} over {c.span} GW
-                      </button>
-                      <p>
-                        {c.later
-                          ? "Later estimate · GW" + c.later.gw + " " + signed(c.later.gain)
-                          : "No later comparison available"}{" "}
-                        · Expires GW{c.expiry}
-                      </p>
-                      {!!c.pick.moves?.length && moves(c.pick)}
-                    </div>
-                  ))}
+                  {advice?.expiry && (
+                    <p>
+                      {advice.timing} · {advice.detail}
+                    </p>
+                  )}
+                  {valid.chips
+                    .filter((c) => c.chip !== "wildcard" || !advice?.expiry)
+                    .map((c) => (
+                      <div className="sc-block" key={c.chip}>
+                        <button onClick={() => preview(chipName(c.chip))}>
+                          {chipName(c.chip)} · {c.use ? "Use now" : "Save"} · {signed(c.gain)} over {c.span}{" "}
+                          GW
+                        </button>
+                        <p>
+                          {c.later
+                            ? "Later estimate · GW" + c.later.gw + " " + signed(c.later.gain)
+                            : "No later comparison available"}{" "}
+                          · Expires GW{c.expiry}
+                        </p>
+                        {!!c.pick.moves?.length && moves(c.pick)}
+                      </div>
+                    ))}
                 </>
               )}
             </section>
@@ -1170,6 +1643,176 @@ function Board({
           </div>
         )}
       </div>
+      {sheet && (
+        <Modal title={sheet} close={closeSheet}>
+          {sheet === "Compare plans" && (
+            <>
+              {wildcardSetting}
+              {comparison}
+              <p>
+                {advice?.timing} · {advice?.detail}
+              </p>
+              <button onClick={() => setSheet("Customise plan")}>Customise</button>
+            </>
+          )}
+          {sheet === "Customise plan" && (
+            <div className="sc-options">
+              <label>
+                Transfers this week{" "}
+                <select
+                  disabled={wildcard === "now"}
+                  value={exact}
+                  onChange={(e) => {
+                    choose(undefined);
+                    setExact(e.target.value);
+                  }}
+                >
+                  <option value="auto">Auto</option>
+                  {Array.from({ length: 16 }, (_, n) => (
+                    <option key={n}>{n}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Maximum extra hit{" "}
+                <select
+                  disabled={wildcard === "now"}
+                  value={maxHit}
+                  onChange={(e) => {
+                    choose(undefined);
+                    setMaxHit(+e.target.value);
+                  }}
+                >
+                  {Array.from({ length: 16 }, (_, n) => (
+                    <option key={n} value={4 * n}>
+                      {n ? 4 * n + " points" : "No hits"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Wildcard{" "}
+                <select
+                  value={wildcard}
+                  onChange={(e) => {
+                    choose(undefined);
+                    setWildcard(e.target.value);
+                  }}
+                >
+                  <option value="auto">Auto</option>
+                  <option value="save">Save</option>
+                  <option value="now" disabled={!advice?.expiry}>
+                    Use now
+                  </option>
+                </select>
+              </label>
+              <label>
+                Compare over{" "}
+                <select
+                  value={span}
+                  onChange={(e) => {
+                    choose(undefined);
+                    setSpan(+e.target.value);
+                  }}
+                >
+                  {[1, 3, 5].map((n) => (
+                    <option key={n} value={n}>
+                      {n} GW
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                onClick={() => {
+                  closeSheet();
+                  setPersonal(true);
+                  open("search");
+                }}
+              >
+                Keep, target or exclude players
+              </button>
+              <small>
+                {preferences.locked
+                  .map((id) => "Keep " + name(id))
+                  .concat(
+                    preferences.start.map((id) => "Start " + name(id)),
+                    preferences.exclude.map((id) => "Exclude " + name(id)),
+                    preferences.captain ? ["Captain " + name(preferences.captain)] : [],
+                  )
+                  .join(" · ")}
+              </small>
+              <button
+                onClick={() => {
+                  closeSheet();
+                  open("edit");
+                }}
+              >
+                Squad and budget
+              </button>
+              <button
+                onClick={() => {
+                  choose(undefined);
+                  setExact("auto");
+                  setMaxHit(0);
+                  setWildcard("auto");
+                  setSpan(3);
+                  prefer(emptyLocks);
+                }}
+              >
+                Reset to auto
+              </button>
+              {response?.error}
+              {advice?.notes.join(" ")}
+              {row && !row.allowed && (
+                <p>
+                  Preview only · {row.extra} extra points deducted. Adjust your hit limit or player
+                  preferences to include this option.
+                </p>
+              )}
+              <button
+                disabled={!row || wanted !== row.id}
+                onClick={() => {
+                  preview("With recommendations");
+                  closeSheet();
+                }}
+              >
+                {!response
+                  ? <CalculationStatus>Comparing…</CalculationStatus>
+                  : row && wanted === row.id
+                    ? "Preview " + row.label
+                    : "Choose another option"}
+              </button>
+            </div>
+          )}
+          {sheet === "Review plan" && row && (
+            <>
+              <h3>{row.label}</h3>
+              {moves(row.pick)}
+              <p>
+                Captain {name(row.pick.captain)} · Vice {name(row.pick.vice)}
+              </p>
+              <p>Start {row.pick.ids.slice(0, 11).map(name).join(", ")}</p>
+              <p>Bench in order · {row.pick.ids.slice(11).map(name).join(", ")}</p>
+              <p>
+                {row.next} free next week ·{" "}
+                {row.weekly.map((n, j) => "GW" + data.weeks[j] + " " + n.toFixed(1)).join(" · ")}
+              </p>
+              <p>Check prices and confirm your moves in Fantasy Premier League.</p>
+              <button
+                onClick={() => {
+                  preview("With recommendations");
+                  closeSheet();
+                }}
+              >
+                View on pitch
+              </button>{" "}
+              <a href="https://fantasy.premierleague.com/transfers" target="_blank" rel="noreferrer">
+                Open FPL ↗
+              </a>
+            </>
+          )}
+        </Modal>
+      )}
       {dialog === "edit" && (
         <Modal title="Planning inputs" close={() => open(undefined)}>
           <p>
@@ -1188,6 +1831,7 @@ function Board({
               }
             }
             save={(t) => {
+              choose(undefined);
               edit(t);
               open(undefined);
             }}
@@ -1199,72 +1843,14 @@ function Board({
           <Search players={data.players} choose={open} />
         </Modal>
       )}
-      {profile && (
-        <PlayerPanel id={profile} rivals={[]} picksComplete={false} onClose={() => showProfile(undefined)} />
-      )}
-      {selected && !profile && (
-        <Modal key={selected.id} title={selected.full} close={() => open(undefined)}>
-          <p>
-            {selected.club} · {positions[selected.pos]} · {money(selected.price)} · {selected.confidence}{" "}
-            confidence
-          </p>
-          <ul>
-            <p>{playLabel(selected.weekly[0].play)}</p>
-            {selected.reasons
-              .filter((s) => !s.endsWith(" availability estimate"))
-              .map((s) => (
-                <li key={s}>{s}</li>
-              ))}
-          </ul>
-          {selected.details.map((f, i) => (
-            <div className="sc-block" key={i}>
-              <strong>
-                GW{f.gw} · {f.opponent} · {f.points.toFixed(1)} pts
-              </strong>
-              <p>
-                {f.minutes} expected minutes · {pct(f.clean)} team clean sheet
-                {f.win != null ? " · " + pct(f.win) + " win" : ""} · {f.role}
-              </p>
-              <small>
-                Form {f.form || "—"} vs {f.opposition || "—"} ·{" "}
-                {f.fallback ? "FPL estimate" : f.forecast ? "BSD forecast" : "Team form estimate"}
-              </small>
-            </div>
-          ))}
-          {!archive && (
-            <>
-              <button onClick={() => showProfile(selected.id)}>Full FPL player details</button>
-              <h3>Customise Scout picks</h3>
-              <div className="sc-controls">
-                {(["locked", "start", "exclude"] as const).map((k) => (
-                  <button
-                    key={k}
-                    aria-pressed={locks[k].includes(selected.id)}
-                    onClick={() => setLocks({ ...locks, [k]: toggle(locks[k], selected.id) })}
-                  >
-                    {{ locked: "Lock in squad", start: "Lock in XI", exclude: "Exclude" }[k]}
-                  </button>
-                ))}
-                <button
-                  aria-pressed={locks.captain === selected.id}
-                  onClick={() =>
-                    setLocks({ ...locks, captain: locks.captain === selected.id ? undefined : selected.id })
-                  }
-                >
-                  Make captain
-                </button>
-              </div>
-              <h3>Alternatives</h3>
-              <Search
-                players={data.players.filter(
-                  (p) => p.pos === selected.pos && p.available && p.id !== selected.id,
-                )}
-                choose={open}
-              />
-            </>
-          )}
-        </Modal>
-      )}
+      {selected && (previousSeason ? (
+        <Modal key={selected.id} title={selected.full} close={() => open(undefined)}>{scoutDetails}</Modal>
+      ) : (
+        <ScoutPlayerPanel key={selected.id} id={selected.id} manager={fantasyPreferences.manager}
+          rivalIDs={fantasyPreferences.rivals} event={archive ? data.weeks[0] : undefined} onClose={() => open(undefined)}>
+          {scoutDetails}
+        </ScoutPlayerPanel>
+      ))}
     </>
   );
 }

@@ -13,6 +13,7 @@ const end = source.indexOf("\nfunction ", start + 1);
 assert.ok(start >= 0 && end > start);
 function adapter({ premierLeagueTeams = [], ratings = {}, nationalRatings = {} } = {}) {
   const context = {
+    snapshotKey: require("./watchability_snapshots").snapshotKey,
     watchabilityIndexByMatchKey: new Map(),
     matchKey: (match) => `${match.home_team}:${match.away_team}`,
     zonedDateTimeToUtcMs: () => Date.now() + 3600000,

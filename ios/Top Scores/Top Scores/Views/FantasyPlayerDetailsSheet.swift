@@ -31,6 +31,7 @@ struct FantasyPlayerDetailsSheet: View {
     let apiBaseURL: String
 
     @ObservedObject var fantasyViewModel: FantasyViewModel
+    var scoutFooter: AnyView? = nil
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage("fantasy.managerEntryID") private var managerEntryID = ""
@@ -94,6 +95,7 @@ struct FantasyPlayerDetailsSheet: View {
                                 selectedTabContent(details)
                                 transferRecommendationsButton
                                 ictIndexFootnote
+                                scoutFooter
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 14)
@@ -104,6 +106,11 @@ struct FantasyPlayerDetailsSheet: View {
                             proxy.scrollTo(target, anchor: .center)
                             scrollTarget = nil
                         }
+                    }
+                } else if let scoutFooter {
+                    ScrollView {
+                        unavailableState
+                        scoutFooter.padding()
                     }
                 } else {
                     unavailableState

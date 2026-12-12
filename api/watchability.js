@@ -1,6 +1,45 @@
 "use strict";
 
-const MODEL_VERSION = "v8";
+const MODEL_VERSION = "v10";
+const config = require("./watchability_config.json");
+const domesticLeagues = new Set(config.domestic_leagues.map(name => name.toLowerCase()));
+const europeanCups = new Set(["champions league", "europa league", "conference league", "europa conference league"]);
+const rivalryFloors = { iconic: 85, major: 70, significant: 55 };
+
+function addFixtureAppeal(components, input, competition, stakes) {
+  const total = () => components.reduce((sum, c) => sum + c.contribution, 0);
+  const add = (key, label, contribution, detail) => {
+    components.push({ key, label, score: 100, weight: 0, contribution, detail });
+  };
+  const home = Object.hasOwn(config.featured_clubs, input.homeClubId);
+  const away = Object.hasOwn(config.featured_clubs, input.awayClubId);
+  const bothRanked = limit => [input.homeGlobalRank, input.awayGlobalRank]
+    .every(rank => Number.isInteger(rank) && rank > 0 && rank <= limit);
+  const european = europeanCups.has(competition.replace(/^uefa /, ""));
+  if (european && (home || away) && bothRanked(100)) {
+    add("european_appeal", "European appeal", 4,
+      "A featured club meets another top-100 side in Europe.");
+  }
+
+  // Apply the highest minimum once, with rivalry taking precedence on a tie.
+  const domestic = domesticLeagues.has(competition) && home && away
+    ? (bothRanked(50) ? 70 : 55) : 0;
+  const tier = input.rivalryTier || "iconic";
+  const rivalry = input.rivalryName ? rivalryFloors[tier] : 0;
+  const floor = Math.max(domestic, rivalry);
+  if (!floor) return;
+  const gap = Math.max(0, floor - total());
+  if (rivalry >= domestic) {
+    const bonus = tier === "iconic" ? Math.max(15 + clamp(stakes) * 0.07, gap) : gap;
+    add("rivalry", "Rivalry", Math.round(bonus * 10) / 10,
+      tier === "iconic" ? input.rivalryName + " guarantees five stars, with an extra boost for high stakes."
+        : input.rivalryName + " guarantees at least " + starsForScore(floor) + " stars.");
+  } else if (gap > 0) {
+    add("historic_clubs", "Historic club appeal", Math.round(gap * 10) / 10,
+      "Two featured clubs" + (floor === 70 ? " in the global top 50" : "") +
+      " meet domestically, guaranteeing at least " + starsForScore(floor) + " stars.");
+  }
+}
 
 // Editorial UK audience appeal, independent of current strength/form. These
 // tiers are policy, not measured supporter counts; review them deliberately.
@@ -202,8 +241,21 @@ function factorDetail(key, score, input) {
   }
 }
 
+// December 2026 comparison of 275 fixture clubs. Preserve the editorial
+// scale around 1800, lift lower divisions by up to 75 and soften elite gaps.
+// Raw BSD points remain authoritative for rankings and Top Teams.
+function watchabilityRating(value, isBsd) {
+  const rating = ratingValue(value);
+  if (rating == null || !isBsd) return rating;
+  return rating + clamp((1800 - rating) / 4, -75, 75);
+}
+
 function calculateWatchability(input = {}) {
-  input = { ...input, homeElo: ratingValue(input.homeElo), awayElo: ratingValue(input.awayElo) };
+  input = {
+    ...input,
+    homeElo: watchabilityRating(input.homeElo, input.bsdRatings),
+    awayElo: watchabilityRating(input.awayElo, input.bsdRatings),
+  };
   const competition = String(input.competitionName || "").trim().toLowerCase();
   const isChampionsLeague = ["champions league", "uefa champions league"].includes(competition);
   let competitionScore = clamp(input.competitionWeight);
@@ -331,24 +383,8 @@ function calculateWatchability(input = {}) {
     }
   }
 
-  const weightedScore = components.reduce((total, component) => total + component.contribution, 0);
-  const tableStakes = factorScores.table_stakes;
-  const baseRivalryBonus = 15 + clamp(tableStakes) * 0.07;
-  const rivalryBonus = input.rivalryName
-    ? Math.round(Math.max(baseRivalryBonus, 85 - weightedScore) * 10) / 10
-    : 0;
-  if (input.rivalryName) {
-    components.push({
-      key: "rivalry",
-      label: "Rivalry",
-      score: 100,
-      weight: 0,
-      contribution: rivalryBonus,
-      detail: `${input.rivalryName} adds a marquee-rivalry boost; high table stakes increase it further.`,
-    });
-  }
-
-  const score = rounded(weightedScore + rivalryBonus);
+  if (!input.isNationalTeamMatch) addFixtureAppeal(components, input, competition, factorScores.table_stakes);
+  const score = rounded(components.reduce((sum, c) => sum + c.contribution, 0));
   const availableSignals = [
     input.homeElo != null && input.awayElo != null,
     input.homeStanding != null && input.awayStanding != null,

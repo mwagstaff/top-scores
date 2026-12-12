@@ -53,6 +53,7 @@ const {
 } = require("./bsd_adapter");
 const { BSD_LEAGUE_ALLOWLIST } = require("./bsd_config");
 const {
+  getRatings,
   getSocial: getBsdSocial,
   getPlayer: getBsdPlayer,
   getPlayers: getBsdPlayers,
@@ -92,15 +93,6 @@ const {
   matchDetailsWithBsdPlayerImages,
   playerDetailsWithBsdImage,
 } = require("./player_images");
-const {
-  DEFAULT_CLUB_ELO_BASE_URL,
-  DEFAULT_CLUB_ELO_TIMEZONE,
-  DEFAULT_CLUB_ELO_OUTPUT,
-  DEFAULT_CLUB_ELO_MIN_ROWS,
-  DEFAULT_CLUB_ELO_MIN_BYTES,
-  fetchClubEloRankings,
-  writeClubEloRankings,
-} = require("./fetch_club_elo_rankings");
 const {
   DEFAULT_CLUB_ELO_FIXTURES_URL,
   DEFAULT_CLUB_ELO_FIXTURES_OUTPUT,
@@ -159,7 +151,7 @@ const { registerGoalGuesserTestHarnessRoutes } = require("./goal_guesser_test_ha
 const { registerStadiumArtworkRoutes } = require("./stadium_artwork");
 const { calculateWatchability } = require("./watchability");
 const { broadcastPriorities } = require("./broadcast_priorities");
-const majorClubDerbies = require("./major_club_derbies.json");
+const { rivalries: majorClubDerbies } = require("./watchability_config.json");
 
 function parseEnvBoolean(value, fallback = false) {
   if (value === undefined || value === null) return fallback;
@@ -225,31 +217,11 @@ const LEAGUE_TABLES_INTERVAL_MS = Number.isFinite(parsedLeagueTablesIntervalMs)
   ? Math.max(15 * 1000, Math.floor(parsedLeagueTablesIntervalMs))
   : 2 * 60 * 1000;
 // Keep the legacy dataset/API selector stable; rows carry the actual provider.
-const { DEFAULT_OPTA_URL, OPTA_SOURCE, fetchOptaRankings } = require("./fetch_opta_rankings");
-const { buildOptaIndex, findOptaMatch, optaNameKey } = require("./opta_matching");
-const { WEEK_MS, weeklyClubRankingSchedule, clubRankingRefreshDue } = require("./club_ranking_schedule");
-const CLUB_RANKING_PROVIDER = process.env.CLUB_RANKING_PROVIDER || "opta";
-if (!["opta", "clubelo"].includes(CLUB_RANKING_PROVIDER)) {
-  throw new Error("CLUB_RANKING_PROVIDER must be opta or clubelo");
-}
-const OPTA_RANKINGS_URL = process.env.OPTA_RANKINGS_URL || DEFAULT_OPTA_URL;
-const CLUB_RANKING_LABEL = CLUB_RANKING_PROVIDER === "opta" ? OPTA_SOURCE : "Club Elo";
-const CLUB_RANKING_URL = CLUB_RANKING_PROVIDER === "opta" ? OPTA_RANKINGS_URL : (process.env.CLUB_ELO_BASE_URL || DEFAULT_CLUB_ELO_BASE_URL);
-const CLUB_ELO_BASE_URL = process.env.CLUB_ELO_BASE_URL || DEFAULT_CLUB_ELO_BASE_URL;
-const CLUB_ELO_OUTPUT_PATH = process.env.CLUB_ELO_OUTPUT_PATH || DEFAULT_CLUB_ELO_OUTPUT;
-const CLUB_ELO_TIMEZONE = process.env.CLUB_ELO_TIMEZONE || DEFAULT_CLUB_ELO_TIMEZONE;
-const parsedClubEloMinRows = Number(process.env.CLUB_ELO_MIN_ROWS || DEFAULT_CLUB_ELO_MIN_ROWS);
-const CLUB_ELO_MIN_ROWS = Number.isFinite(parsedClubEloMinRows)
-  ? Math.max(1, Math.floor(parsedClubEloMinRows))
-  : DEFAULT_CLUB_ELO_MIN_ROWS;
-const parsedClubEloMinBytes = Number(process.env.CLUB_ELO_MIN_BYTES || DEFAULT_CLUB_ELO_MIN_BYTES);
-const CLUB_ELO_MIN_BYTES = Number.isFinite(parsedClubEloMinBytes)
-  ? Math.max(1, Math.floor(parsedClubEloMinBytes))
-  : DEFAULT_CLUB_ELO_MIN_BYTES;
-const CLUB_ELO_INTERVAL_HOURS = Number(process.env.CLUB_ELO_UPDATE_INTERVAL_HOURS || 12);
-const CLUB_ELO_INTERVAL_MS = CLUB_RANKING_PROVIDER === "opta" ? WEEK_MS : Number(
-  process.env.CLUB_ELO_UPDATE_INTERVAL_MS || CLUB_ELO_INTERVAL_HOURS * 60 * 60 * 1000
-);
+const { SOURCE: CLUB_RANKING_LABEL, buildRatings, ratingIndex } = require("./bsd_ratings");
+const CLUB_RANKING_PROVIDER = "bsd";
+const CLUB_RANKING_URL = "https://sports.bzzoiro.com/api/v2/ratings/?ordering=global";
+const CLUB_ELO_INTERVAL_MS = 2 * 60 * 60 * 1000;
+const CLUB_ELO_MIN_ROWS = 600;
 const parsedClubEloRedisTtlSeconds = Number(
   process.env.CLUB_ELO_REDIS_TTL_SECONDS || 28 * 24 * 60 * 60
 );
@@ -857,7 +829,7 @@ const OP_DATASET_RECENT_MATCHES = "recent_matches";
 const OP_DATASET_MERGED_MATCHES = "merged_matches";
 const OP_DATASET_PREMIER_LEAGUE_TEAMS = "premier_league_teams";
 const OP_DATASET_LEAGUE_TABLES = "league_tables";
-const OP_DATASET_CLUB_ELO_TEAMS = "club_elo_teams";
+const OP_DATASET_CLUB_ELO_TEAMS = "bsd_club_ratings";
 const OP_DATASET_FOOTBALL_DATABASE_TEAMS = "football_database_teams";
 const OP_DATASET_NATIONAL_ELO_TEAMS = "national_elo_teams";
 const OP_DATASET_MISSING_TEAM_LOGOS = "missing_team_logos";
@@ -1074,6 +1046,13 @@ async function getBsdMatchesForServing() {
   } else if (ageMs > BSD_MATCHES_CACHE_TTL_MS && !bsdMatchesRefreshInFlight) {
     void refreshBsdMatchesCache();
   }
+  if (cachedBsdMatches.length && !snapshotRestore) {
+    snapshotRestore = watchabilitySnapshots.restore(cachedBsdMatches).catch(error => {
+      snapshotRestore = null;
+      console.warn("[watchability restore]", error.message);
+    });
+  }
+  await snapshotRestore;
   return cachedBsdMatches;
 }
 
@@ -1345,8 +1324,7 @@ let cachedFixtureViewFilterContextVersion = null;
 let cachedResolvedTopTeamsPreset = null;
 let cachedResolvedTopTeamsPresetVersion = null;
 let clubEloUpdating = false;
-let clubRankingWeeklyTimer = null;
-let clubRankingNextRefreshAt = null;
+
 let clubEloLastSuccessAt = null;
 let clubEloLastFailureAt = null;
 let clubEloOldestFromDate = null;
@@ -1375,6 +1353,19 @@ let nationalEloLastUpdated = null;
 let cachedWatchabilityContext = null;
 let cachedWatchabilityContextVersion = null;
 const watchabilityIndexByMatchKey = new Map();
+const { snapshotKey, createSnapshots } = require("./watchability_snapshots");
+let snapshotRestore = null;
+const watchabilitySnapshots = createSnapshots({
+  read: getBsdRecords,
+  save: upsertBsdRecords,
+  cache: watchabilityIndexByMatchKey,
+  score: match => watchabilityIndexForMatch(match, competitionWeightForLeagueName(match.league)),
+  kickoff: match => zonedDateTimeToUtcMs(match.date, match.time, MATCH_DISPLAY_TIME_ZONE),
+  started: match => {
+    const status = normalizeMatchStatusValue(match.score_status);
+    return isInProgressMatchStatus(status) || isFinishedMatchStatus(status);
+  },
+});
 let nationalEloUpdating = false;
 let nationalEloLastSuccessAt = null;
 let nationalEloLastFailureAt = null;
@@ -12591,15 +12582,13 @@ function watchabilityStandingForTeam(teamName, table, manualMappings = null) {
 
 function watchabilityRivalryForMatch(match, manualMappings = null) {
   return (Array.isArray(majorClubDerbies) ? majorClubDerbies : []).find((rivalry) => {
-    const teams = Array.isArray(rivalry && rivalry.teams) ? rivalry.teams : [];
-    if (teams.length !== 2) return false;
-    return (
-      watchabilityTeamNamesMatch(match.home_team, teams[0], manualMappings) &&
-      watchabilityTeamNamesMatch(match.away_team, teams[1], manualMappings)
-    ) || (
-      watchabilityTeamNamesMatch(match.home_team, teams[1], manualMappings) &&
-      watchabilityTeamNamesMatch(match.away_team, teams[0], manualMappings)
-    );
+    const matchesSide = (side, index) => {
+      const id = match[side + "_team_id"];
+      return id ? String(id) === String(rivalry.ids[index])
+        : watchabilityTeamNamesMatch(match[side + "_team"], rivalry.teams[index], manualMappings);
+    };
+    return (matchesSide("home", 0) && matchesSide("away", 1)) ||
+      (matchesSide("home", 1) && matchesSide("away", 0));
   }) || null;
 }
 
@@ -12645,19 +12634,20 @@ function currentWatchabilityContext() {
 }
 
 function watchabilityIndexForMatch(match, competitionWeight) {
-  if (!match || !Array.isArray(match.tv_channels) || match.tv_channels.length === 0) return null;
-  const cacheKey = matchKey(match);
+  if (!match) return null;
+  const cacheKey = snapshotKey(match) || matchKey(match);
   const cached = watchabilityIndexByMatchKey.get(cacheKey);
   const kickoffMs = zonedDateTimeToUtcMs(match.date, match.time, MATCH_DISPLAY_TIME_ZONE);
   const status = normalizeMatchStatusValue(match.score_status);
   const hasStarted = isInProgressMatchStatus(status) || isFinishedMatchStatus(status) ||
     (Number.isFinite(kickoffMs) && kickoffMs <= Date.now());
   if (hasStarted && cached) return cached;
+  if (!match.tv_channels?.length) return null;
 
   const context = currentWatchabilityContext();
   const manualMappings = context.fixtureContext.manualMappings;
-  const clubHome = context.fixtureContext.clubEloTeamForName(match.home_team);
-  const clubAway = context.fixtureContext.clubEloTeamForName(match.away_team);
+  const clubHome = context.fixtureContext.clubEloTeamForName(match.home_team, match.home_team_id);
+  const clubAway = context.fixtureContext.clubEloTeamForName(match.away_team, match.away_team_id);
   const useNationalRatings = !clubHome && !clubAway &&
     isLikelyNationalTeamName(match.home_team) && isLikelyNationalTeamName(match.away_team);
   const homeRating = useNationalRatings
@@ -12672,6 +12662,7 @@ function watchabilityIndexForMatch(match, competitionWeight) {
   const rivalry = watchabilityRivalryForMatch(match, manualMappings);
 
   const index = calculateWatchability({
+    bsdRatings: Boolean(clubHome?.BsdId || clubAway?.BsdId),
     competitionName: match.league,
     isNationalTeamMatch: useNationalRatings,
     homeTeamName: clubHome?.Name || match.home_team,
@@ -12684,7 +12675,12 @@ function watchabilityIndexForMatch(match, competitionWeight) {
     homeStanding: watchabilityStandingForTeam(match.home_team, table, manualMappings),
     awayStanding: watchabilityStandingForTeam(match.away_team, table, manualMappings),
     stage: match.league_subcategory || match.stage_name || "League",
+    homeClubId: match.home_team_id || clubHome?.BsdId,
+    awayClubId: match.away_team_id || clubAway?.BsdId,
+    homeGlobalRank: clubHome?.Rank,
+    awayGlobalRank: clubAway?.Rank,
     rivalryName: rivalry && rivalry.name,
+    rivalryTier: rivalry?.tier,
   });
   watchabilityIndexByMatchKey.set(cacheKey, index);
   if (watchabilityIndexByMatchKey.size > 10000) {
@@ -14138,10 +14134,9 @@ function normalizeClubEloTeamRecord(record) {
     Elo: Number.isFinite(eloValue) ? eloValue : null,
     From: isDateOnly(fromValue) ? fromValue : null,
     To: isDateOnly(toValue) ? toValue : null,
-    ...(record.Source === OPTA_SOURCE ? {
-      Source: OPTA_SOURCE, OptaRating: record.OptaRating, OptaId: record.OptaId,
-      RatingModel: record.RatingModel, OptaAliases: record.OptaAliases || [],
-      OptaLeague: record.OptaLeague || null,
+    ...(record.BsdId ? {
+      Source: CLUB_RANKING_LABEL, BsdId: String(record.BsdId), RatingModel: record.RatingModel,
+      GlobalMatches: record.GlobalMatches, RatingStatus: record.RatingStatus,
     } : {}),
   };
 }
@@ -14418,7 +14413,7 @@ function buildClubEloMetricSeries(teams = cachedClubEloTeams) {
       .trim();
     if (!club) return;
 
-    const score = Number(team && team.Elo);
+    const score = team.Elo;
     if (!Number.isFinite(score)) return;
 
     const country = String(team && team.Country ? team.Country : "")
@@ -14573,8 +14568,8 @@ function buildClubEloCandidateIndex(clubEloTeams) {
   const byIdentityKey = new Map();
   const byToken = new Map();
   const entries = Array.isArray(clubEloTeams) ? clubEloTeams : [];
-  if (entries.length && entries.every((team) => team.Source === OPTA_SOURCE)) {
-    return { byNormalizedName, byIdentityKey, byToken, opta: buildOptaIndex(entries) };
+  if (entries.some(team => team.BsdId)) {
+    return { bsd: ratingIndex(entries) };
   }
 
 
@@ -14605,8 +14600,7 @@ function buildClubEloCandidateIndex(clubEloTeams) {
     });
   });
 
-  return { byNormalizedName, byIdentityKey, byToken,
-    opta: entries.some((team) => team.Source === OPTA_SOURCE) ? buildOptaIndex(entries) : null };
+  return { byNormalizedName, byIdentityKey, byToken };
 }
 
 function normalizeMatchConfidenceThreshold(value, fallback) {
@@ -14672,11 +14666,9 @@ function findBestClubEloMatch(
     Math.min(minConfidence, 0.62)
   );
   const safeIndex = index || buildClubEloCandidateIndex(clubEloTeams);
-  if (safeIndex.opta) {
-    if (isLikelyNationalTeamName(teamName)) {
-      return { team: null, accepted: false, confidence: 0, method: "excluded_national_team" };
-    }
-    return findOptaMatch(teamName, safeIndex.opta);
+  if (safeIndex.bsd) {
+    const team = safeIndex.bsd(teamName, options.teamId);
+    return { team, accepted: Boolean(team?.Elo), confidence: team?.Elo ? 1 : 0, method: "bsd" };
   }
   let manualTargetMissingForFallback = false;
 
@@ -14844,6 +14836,26 @@ async function mapTeamsToClubElo(matches, clubEloTeams, leagueFilter = null, opt
   const names = uniqueMatchTeamNames(matches, leagueFilter);
   const normalizedClubEloTeams = normalizeClubEloTeamsPayload(clubEloTeams);
   const index = buildClubEloCandidateIndex(normalizedClubEloTeams);
+  if (index.bsd) {
+    const mapped = new Map();
+    for (const fixture of matches || []) {
+      if (leagueFilter && compareInsensitive(normalizeLeagueName(fixture.league || ""), normalizeLeagueName(leagueFilter))) continue;
+      for (const side of ["home", "away"]) {
+        const Name = fixture[side + "_team"];
+        if (!Name) continue;
+        const id = fixture[side + "_team_id"];
+        const row = index.bsd(Name, id);
+        const ranked = Number.isFinite(row?.Elo);
+        mapped.set(JSON.stringify([id, Name]), {
+          ...row, Name, BsdId: id || row?.BsdId, Source: CLUB_RANKING_LABEL,
+          Club: ranked ? row.Club : null, Elo: ranked ? row.Elo : null,
+          RatingUpdatedAt: row?.From, _match_confidence: ranked ? 1 : 0,
+          _match_method: "bsd", _excluded_from_matching: !row && isLikelyNationalTeamName(Name),
+        });
+      }
+    }
+    return Array.from(mapped.values());
+  }
   const manualMappings = loadClubEloManualMappings();
   const minConfidence = normalizeMatchConfidenceThreshold(
     options.minConfidence,
@@ -14867,7 +14879,6 @@ async function mapTeamsToClubElo(matches, clubEloTeams, leagueFilter = null, opt
     const excludedFromMatching = match && match.method === "excluded_national_team";
     if (!match || !match.team || !match.accepted) {
       results.push({
-        ...(index.opta ? { Source: OPTA_SOURCE } : {}),
         Name: name,
         Rank: null,
         Club: null,
@@ -14884,7 +14895,6 @@ async function mapTeamsToClubElo(matches, clubEloTeams, leagueFilter = null, opt
     } else {
       const team = match.team;
       results.push({
-        ...(team.Source === OPTA_SOURCE ? { Source: team.Source, OptaRating: team.OptaRating, OptaId: team.OptaId, RatingModel: team.RatingModel, RatingUpdatedAt: team.From } : {}),
         Name: name,
         Rank: Number.isFinite(team.Rank) ? team.Rank : null,
         Club: team.Club || null,
@@ -15222,7 +15232,7 @@ function rankingDatasourceLabel(source) {
 
 const TEAM_DATASOURCE_SORT_ORDER = Object.freeze({
   "Club Elo": 1,
-  "Opta Power Rankings": 1,
+  [CLUB_RANKING_LABEL]: 1,
   FootballDatabase: 2,
   "National Elo": 3,
 });
@@ -15309,9 +15319,9 @@ function toUnifiedTeamRows(mappedTeams, source, teamType = TEAM_TYPE_CLUB) {
       Rank: null,
       Country: ranked ? normalizeCountryForRankingSource(team.Country, source) : null,
       Points: ranked ? points : null,
-      Datasource: ranked ? [team.Source === OPTA_SOURCE ? OPTA_SOURCE : sourceLabel] : [],
-      ...(ranked && team.Source === OPTA_SOURCE ? {
-        OptaRating: team.OptaRating, OptaId: team.OptaId, RatingModel: team.RatingModel,
+      Datasource: ranked ? [team.Source || sourceLabel] : [],
+      ...(team.BsdId ? {
+        BsdId: team.BsdId, GlobalRank: team.Rank, RatingModel: team.RatingModel,
         RatingUpdatedAt: team.RatingUpdatedAt,
       } : {}),
       aliases: [],
@@ -15433,8 +15443,8 @@ function dedupeUnifiedTeamRowsByManualMappings(rows, manualMappings = null) {
     const name = String(row && row.Name ? row.Name : "").trim();
     if (!name) return;
     const teamType = String(row && row.Type ? row.Type : TEAM_TYPE_CLUB).toLowerCase();
-    const canonicalKey = row._rating_provider === OPTA_SOURCE
-      ? (row.OptaId || optaNameKey(name))
+    const canonicalKey = row._rating_provider === CLUB_RANKING_LABEL
+      ? (row.BsdId || name.toLowerCase())
       : teamType === TEAM_TYPE_NATIONAL
       ? normalizedTeamKey(name)
       : (resolveManualCanonicalTeamKey(name, safeMappings) || normalizedTeamKey(name));
@@ -15538,6 +15548,7 @@ function applyRankingToUnifiedTeamRows(rows) {
     .slice()
     .sort((left, right) => {
       if (right.Points !== left.Points) return right.Points - left.Points;
+      if (left.GlobalRank && right.GlobalRank) return left.GlobalRank - right.GlobalRank;
       return compareInsensitive(left.Name || "", right.Name || "");
     });
   const typeRankCounters = new Map();
@@ -15590,9 +15601,18 @@ async function buildRankedTeamsForSource(
   timings = null,
   memoKeys = {}
 ) {
+  // A country name can also identify a club (AS Monaco). Remove known club
+  // identities before national names are deduplicated, preserving namesakes.
+  const clubIds = new Set((clubEloTeams || []).map(t => String(t.BsdId || "")).filter(Boolean));
+  const nationalFixtures = (matches || []).filter(Boolean).map(m => ({
+    league: m.league,
+    home_team: clubIds.has(String(m.home_team_id)) ? null : m.home_team,
+    away_team: clubIds.has(String(m.away_team_id)) ? null : m.away_team,
+  }));
+  const isClub = row => clubIds.has(String(row.BsdId)) || !isLikelyNationalTeamName(row.Name);
   const nationalStartedAtMs = Date.now();
   const nationalRows = toUnifiedTeamRows(
-    await mapNationalTeamsForRankingSource(matches, nationalEloTeams, leagueFilter, memoKeys),
+    await mapNationalTeamsForRankingSource(nationalFixtures, nationalEloTeams, leagueFilter, memoKeys),
     TEAM_RANKING_SOURCE_NATIONAL_ELO,
     TEAM_TYPE_NATIONAL
   ).filter((row) => isLikelyNationalTeamName(row.Name));
@@ -15623,7 +15643,7 @@ async function buildRankedTeamsForSource(
     recordStageTiming(timings, "club_elo_rows_ms", clubStartedAtMs);
     const dedupeStartedAtMs = Date.now();
     const dedupedRows = dedupeUnifiedTeamRowsByManualMappings(
-      clubRows.filter((row) => !isLikelyNationalTeamName(row.Name))
+      clubRows.filter(isClub)
     );
     recordStageTiming(timings, "club_elo_dedupe_ms", dedupeStartedAtMs);
     const rankingStartedAtMs = Date.now();
@@ -15686,7 +15706,7 @@ async function buildRankedTeamsForSource(
   recordStageTiming(timings, "football_database_rows_ms", footballDatabaseStartedAtMs);
   const mergeStartedAtMs = Date.now();
   const mergedRows = mergeUnifiedTeamRows(
-    clubRows.filter((row) => !isLikelyNationalTeamName(row.Name)),
+    clubRows.filter(isClub),
     footballDatabaseRows.filter((row) => !isLikelyNationalTeamName(row.Name))
   );
   recordStageTiming(timings, "merge_rows_ms", mergeStartedAtMs);
@@ -15702,8 +15722,8 @@ async function buildRankedTeamsForSource(
 function toTeamsApiTeamPayload(rows) {
   return (Array.isArray(rows) ? rows : []).map((row) => ({
     Name: row.Name || null,
-    ...(Number.isFinite(row.OptaRating) ? {
-      OptaRating: row.OptaRating, OptaId: row.OptaId, RatingModel: row.RatingModel,
+    ...(row.BsdId ? {
+      BsdId: row.BsdId, GlobalRank: row.GlobalRank, RatingModel: row.RatingModel,
       RatingUpdatedAt: row.RatingUpdatedAt,
     } : {}),
     OverallRank: Number.isFinite(row.Rank) ? row.Rank : null,
@@ -15750,7 +15770,7 @@ const teamRankingsInFlightBuilds = new Map();
 
 function teamRankingsPersistedDatasetName(source) {
   const safeSource = String(source || TEAM_RANKING_DEFAULT_SOURCE).replace(/[^a-z0-9_]/gi, "_");
-  return `teams_rankings_response_${safeSource}`;
+  return `teams_rankings_response_bsd_identity_${safeSource}`;
 }
 
 function buildTeamRankingsMemoKeys(datasets) {
@@ -15786,14 +15806,16 @@ function setTeamRankingsResponseCacheEntry(key, value) {
 }
 
 function buildTeamRankingsUniverseSignature(matches, leagueFilter = null) {
-  const names = uniqueMatchTeamNames(matches, leagueFilter);
-  return {
-    count: names.length,
-    signature: names
-      .map((name) => String(name || "").replace(/\s+/g, " ").trim().toLowerCase())
-      .filter(Boolean)
-      .join("|"),
-  };
+  const teams = new Set();
+  const league = leagueFilter && normalizeLeagueName(leagueFilter);
+  for (const match of matches || []) {
+    if (!match || (league && compareInsensitive(normalizeLeagueName(match.league || ""), league))) continue;
+    for (const side of ["home", "away"]) {
+      const name = String(match[side + "_team"] || "").trim().toLowerCase();
+      if (name) teams.add((match[side + "_team_id"] || "") + ":" + name);
+    }
+  }
+  return { count: teams.size, signature: [...teams].sort().join("|") };
 }
 
 function buildTeamRankingsResponseCacheKey(options = {}) {
@@ -15868,7 +15890,8 @@ function summarizeTeamRankingsResponseCacheKey(cacheKey) {
 
 async function resolveTeamRankingDatasetsForResponse() {
   const memoryDatasets = {
-    mergedDataset: currentMergedMatchesDatasetSnapshot(),
+    // Legacy merged fixtures can pair edited display names with unrelated IDs.
+    mergedDataset: { items: await getBsdMatchesForServing(), updated_at: cachedBsdMatchesUpdatedAt, source: "bsd" },
     clubEloDataset: currentOperationalDatasetMemorySnapshot(OP_DATASET_CLUB_ELO_TEAMS),
     footballDatabaseDataset: currentOperationalDatasetMemorySnapshot(
       OP_DATASET_FOOTBALL_DATABASE_TEAMS
@@ -15877,7 +15900,7 @@ async function resolveTeamRankingDatasetsForResponse() {
   };
 
   const datasetNamesByField = {
-    mergedDataset: OP_DATASET_MERGED_MATCHES,
+    mergedDataset: BSD_CURRENT_MATCHES_DATASET,
     clubEloDataset: OP_DATASET_CLUB_ELO_TEAMS,
     footballDatabaseDataset: OP_DATASET_FOOTBALL_DATABASE_TEAMS,
     nationalEloDataset: OP_DATASET_NATIONAL_ELO_TEAMS,
@@ -16558,14 +16581,14 @@ const TOP_TEAMS_HOME_ASSOCIATION_COUNTRY_CODES = new Set(
     : []
 );
 const TOP_TEAMS_CLUB_ELO_THRESHOLD = Number(
-  DEFAULT_TOP_TEAMS_CONFIG.club_elo_threshold || 1800
+  DEFAULT_TOP_TEAMS_CONFIG.club_elo_threshold || 1790
 );
 const TOP_TEAMS_ESTABLISHED_MAJOR_CLUB_ELO_THRESHOLD = Number(
-  DEFAULT_TOP_TEAMS_CONFIG.established_major_club_elo_threshold || 1750
+  DEFAULT_TOP_TEAMS_CONFIG.established_major_club_elo_threshold || 1730
 );
 const TOP_TEAMS_ESTABLISHED_MAJOR_CLUBS = DEFAULT_TOP_TEAMS_CONFIG.established_major_clubs || [];
-const TOP_TEAMS_ESTABLISHED_MAJOR_OPTA_IDS = new Set(
-  TOP_TEAMS_ESTABLISHED_MAJOR_CLUBS.map((team) => team.opta_id)
+const TOP_TEAMS_ESTABLISHED_MAJOR_BSD_IDS = new Set(
+  TOP_TEAMS_ESTABLISHED_MAJOR_CLUBS.map((team) => team.bsd_id)
 );
 const TOP_UEFA_CLUB_ELO_RANK_CUTOFF = 40;
 const TOP_UEFA_CLUB_ELO_FALLBACK_SCORE = 1700;
@@ -16594,9 +16617,7 @@ function clubEloRowMeetsTopTeamsThreshold(row) {
   if (!Number.isFinite(elo)) return false;
   if (elo >= TOP_TEAMS_CLUB_ELO_THRESHOLD) return true;
   if (elo < TOP_TEAMS_ESTABLISHED_MAJOR_CLUB_ELO_THRESHOLD) return false;
-  // Opta identity wins over names: an unrelated club with the same name must
-  // never inherit the concession. Exact aliases support the legacy Elo feed.
-  if (row.OptaId) return TOP_TEAMS_ESTABLISHED_MAJOR_OPTA_IDS.has(row.OptaId);
+  if (row.BsdId) return TOP_TEAMS_ESTABLISHED_MAJOR_BSD_IDS.has(String(row.BsdId));
   return configuredTopTeamsTeamMatches(
     row.Name || row.name || row.Club || row.club,
     TOP_TEAMS_ESTABLISHED_MAJOR_CLUBS
@@ -16642,10 +16663,11 @@ function matchPassesTopTeamsPreset(match, context = {}) {
     TOP_TEAMS_OTHER_UEFA_COMPETITION_IDS.has(competitionID);
   if (!isConditionalUefaMatch) return false;
 
-  return teamNames.some((teamName) =>
-    context.isTopTeamsHomeAssociationClub?.(teamName) ||
-    context.isTopTeamsMajorClub?.(teamName)
-  );
+  return ["home", "away"].some(side => {
+    const name = match[side + "_team"];
+    const id = match[side + "_team_id"];
+    return context.isTopTeamsHomeAssociationClub?.(name, id) || context.isTopTeamsMajorClub?.(name, id);
+  });
 }
 
 function fixtureViewTeamMatches(
@@ -16716,7 +16738,6 @@ function buildFixtureViewFilterContext(options = {}) {
     ? options.premierLeagueTeams
     : currentPremierLeagueTeamsDatasetSnapshot().items;
   const clubEloIndex = buildClubEloCandidateIndex(clubEloTeams);
-  const topClubByNormalizedName = new Map();
   const clubEloMatchByNormalizedName = new Map();
   const teamCatalogSnapshot = options.teamCatalogSnapshot || currentTeamCatalogSnapshot();
   const catalogPremierLeagueTeams = teamCatalogSnapshot.teams
@@ -16730,8 +16751,8 @@ function buildFixtureViewFilterContext(options = {}) {
     ...premierLeagueTeams,
     ...catalogPremierLeagueTeams,
   ];
-  const clubEloTeamForName = (teamName) => {
-    const normalizedName = clubEloIndex.opta ? optaNameKey(teamName) : normalizeFilterTeamName(teamName);
+  const clubEloTeamForName = clubEloIndex.bsd || ((teamName) => {
+    const normalizedName = normalizeFilterTeamName(teamName);
     if (clubEloMatchByNormalizedName.has(normalizedName)) {
       return clubEloMatchByNormalizedName.get(normalizedName);
     }
@@ -16744,7 +16765,7 @@ function buildFixtureViewFilterContext(options = {}) {
     const row = match && match.accepted ? match.team : null;
     clubEloMatchByNormalizedName.set(normalizedName, row);
     return row;
-  };
+  });
   return {
     competitionCatalog: competitionCatalogLookup(),
     teamCatalogByID: teamCatalogSnapshot.byID,
@@ -16752,23 +16773,15 @@ function buildFixtureViewFilterContext(options = {}) {
     isPremierLeagueTeam:
       options.isPremierLeagueTeam ||
       ((teamName) => teamMatchesPremierLeague(teamName, resolvedPremierLeagueTeams)),
-    isTopClub: options.isTopClub || ((teamName) => {
-      const normalizedName = clubEloIndex.opta ? optaNameKey(teamName) : normalizeFilterTeamName(teamName);
-      if (topClubByNormalizedName.has(normalizedName)) {
-        return topClubByNormalizedName.get(normalizedName);
-      }
-      const isTopClub = clubEloRowIsTopTeam(clubEloTeamForName(teamName));
-      topClubByNormalizedName.set(normalizedName, isTopClub);
-      return isTopClub;
-    }),
+    isTopClub: options.isTopClub || ((name, id) => clubEloRowIsTopTeam(clubEloTeamForName(name, id))),
     clubEloTeamForName,
     isTopTeamsMajorClub:
       options.isTopTeamsMajorClub ||
-      ((teamName) => clubEloRowMeetsTopTeamsThreshold(clubEloTeamForName(teamName))),
+      ((name, id) => clubEloRowMeetsTopTeamsThreshold(clubEloTeamForName(name, id))),
     isTopTeamsHomeAssociationClub:
       options.isTopTeamsHomeAssociationClub ||
-      ((teamName) => {
-        const row = clubEloTeamForName(teamName);
+      ((name, id) => {
+        const row = clubEloTeamForName(name, id);
         const countryCode = String(row && (row.Country ?? row.country) || "").toUpperCase();
         return TOP_TEAMS_HOME_ASSOCIATION_COUNTRY_CODES.has(countryCode);
       }),
@@ -16861,7 +16874,7 @@ function buildResolvedTopTeamsPreset() {
       if (trimmedID) existing.source_team_ids.add(trimmedID);
     });
     const elo = Number(options.elo);
-    if (Number.isFinite(elo)) existing.elo = elo;
+    if (options.elo != null && Number.isFinite(elo)) existing.elo = elo;
     const countryCode = String(options.countryCode || "").trim().toUpperCase();
     if (countryCode) existing.country_code = countryCode;
     target.set(key, existing);
@@ -16885,7 +16898,7 @@ function buildResolvedTopTeamsPreset() {
       configuredTopTeamsTeamMatches(name, DEFAULT_TOP_TEAMS_CONFIG.international_teams) ||
       configuredTopTeamsTeamMatches(name, DEFAULT_TOP_TEAMS_CONFIG.always_include_teams)
     );
-    const row = context.clubEloTeamForName(team.name);
+    const row = context.clubEloTeamForName(team.name, team.source_team_ids?.[0]);
     const isMajor = clubEloRowMeetsTopTeamsThreshold(row);
     const countryCode = String(row && (row.Country ?? row.country) || "").toUpperCase();
     const isHomeAssociation = TOP_TEAMS_HOME_ASSOCIATION_COUNTRY_CODES.has(countryCode);
@@ -16904,13 +16917,16 @@ function buildResolvedTopTeamsPreset() {
     if (isMajor) addTeam(majorTeams, team.name, entryOptions);
   });
 
+  const catalogIds = new Set(teamCatalogSnapshot.teams.flatMap(team => team.source_team_ids || []).map(String));
   cachedClubEloTeams.forEach((row) => {
+    if (catalogIds.has(row.BsdId)) return;
     const countryCode = String(row && (row.Country ?? row.country) || "").toUpperCase();
     const isMajor = clubEloRowMeetsTopTeamsThreshold(row);
     const isHomeAssociation = TOP_TEAMS_HOME_ASSOCIATION_COUNTRY_CODES.has(countryCode);
     if (!isMajor && !isHomeAssociation) return;
     const name = row && (row.Name || row.name || row.Club || row.club);
     const options = {
+      sourceTeamIDs: row.BsdId ? [row.BsdId] : [],
       elo: row && (row.Elo ?? row.elo),
       countryCode,
     };
@@ -17175,7 +17191,7 @@ function matchPassesFixtureViewOptions(match, optionIDs, context = {}) {
   const passesTeamRule = teamRuleIDs.some((optionID) => {
     if (optionID === "rule:top-uefa-clubs") {
       const isTopClub = typeof context.isTopClub === "function" ? context.isTopClub : () => false;
-      return isTopClub(match.home_team) || isTopClub(match.away_team);
+      return isTopClub(match.home_team, match.home_team_id) || isTopClub(match.away_team, match.away_team_id);
     }
     if (optionID === "rule:premier-league-teams") {
       const isPremierLeagueTeam =
@@ -17288,23 +17304,6 @@ function loadLeagueTablesFromDisk() {
   }
 }
 
-function loadClubEloFromDisk() {
-  try {
-    if (!fs.existsSync(CLUB_ELO_OUTPUT_PATH)) return;
-    const raw = fs.readFileSync(CLUB_ELO_OUTPUT_PATH, "utf8");
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      cachedClubEloTeams = normalizeClubEloTeamsPayload(parsed);
-      setSourceCacheSize(SOURCE_CLUB_ELO, cachedClubEloTeams.length);
-      const stat = fs.statSync(CLUB_ELO_OUTPUT_PATH);
-      clubEloLastUpdated = stat.mtime.toISOString();
-      markClubEloSuccess(clubEloLastUpdated, cachedClubEloTeams);
-    }
-  } catch (err) {
-    console.warn("Failed to load Club Elo teams from disk:", err.message || err);
-  }
-}
-
 function loadClubEloFixturesFromDisk() {
   try {
     if (!fs.existsSync(CLUB_ELO_FIXTURES_OUTPUT_PATH)) return;
@@ -17401,14 +17400,6 @@ function writeBbcRangeMatches(outputPath, matches) {
     fs.writeFileSync(outputPath, JSON.stringify(matches, null, 2), "utf8");
   } catch (err) {
     console.warn("Failed to write BBC range matches to disk:", err.message || err);
-  }
-}
-
-function writeClubEloTeams(outputPath, teams) {
-  try {
-    writeClubEloRankings(outputPath, teams);
-  } catch (err) {
-    console.warn("Failed to write Club Elo teams to disk:", err.message || err);
   }
 }
 
@@ -18058,6 +18049,7 @@ function clearFootballOperationalMemoryState() {
   nationalEloLastUpdated = null;
   cachedWatchabilityContext = null;
   cachedWatchabilityContextVersion = null;
+  snapshotRestore = null;
   watchabilityIndexByMatchKey.clear();
   matchDetailsById = new Map();
   matchDetailsActiveRefreshUntilById.clear();
@@ -19732,6 +19724,9 @@ function canonicalMatchDetailsToListPayload(payload, options = {}) {
   const watchabilityIndex = watchabilityIndexForMatch(
     {
       ...statePayload,
+      match_details_id: listPayload.match_details_id,
+      home_team_id: statePayload.home_team_id || payload?.home_team_id,
+      away_team_id: statePayload.away_team_id || payload?.away_team_id,
       league_subcategory: payload && payload.league_subcategory,
     },
     competitionWeight
@@ -22447,26 +22442,8 @@ async function updateClubEloFixtures(options = {}) {
   }
 }
 
-function scheduleClubRankingWeeklyRefresh() {
-  if (clubRankingWeeklyTimer) cancelRuntimeTimeout(clubRankingWeeklyTimer);
-  const now = Date.now();
-  const { next } = weeklyClubRankingSchedule(now);
-  clubRankingNextRefreshAt = new Date(next).toISOString();
-  console.info(`[ClubRankings] Weekly refresh scheduled Sunday 09:00 Europe/London next_iso=${clubRankingNextRefreshAt}`);
-  clubRankingWeeklyTimer = registerRuntimeTimeout(async () => {
-    clubRankingWeeklyTimer = null;
-    try {
-      await updateClubEloTeams({ trigger: "weekly_sunday_uk" });
-    } finally {
-      scheduleClubRankingWeeklyRefresh();
-    }
-  }, next - now);
-}
-
 async function updateClubEloTeams(options = {}) {
-  return runEloImport("club_elo_rankings", CLUB_RANKING_LABEL, () => updateClubEloTeamsAttempt(options), {
-    failureAlertTtlMs: CLUB_RANKING_PROVIDER === "opta" ? WEEK_MS + 24 * 60 * 60 * 1000 : undefined,
-  });
+  return runEloImport("club_elo_rankings", CLUB_RANKING_LABEL, () => updateClubEloTeamsAttempt(options));
 }
 
 async function updateClubEloTeamsAttempt(options = {}) {
@@ -22490,50 +22467,40 @@ async function updateClubEloTeamsAttempt(options = {}) {
   });
 
   try {
-    const result = CLUB_RANKING_PROVIDER === "opta"
-      ? await fetchOptaRankings({ url: OPTA_RANKINGS_URL })
-      : await fetchClubEloRankings({
-      baseUrl: CLUB_ELO_BASE_URL,
-      date: options && options.date ? String(options.date).trim() : undefined,
-      timeZone: CLUB_ELO_TIMEZONE,
-      minRows: CLUB_ELO_MIN_ROWS,
-      minBytes: CLUB_ELO_MIN_BYTES,
+    const rows = await getRatings();
+    const catalogue = await getBsdRecords("bsd_teams", {}, { projection: { country: 1, "payload.country": 1 } });
+    if (!catalogue.length) throw new Error("Missing BSD team associations");
+    const { teams, updated, staleUnranked, olderRanked } = buildRatings(rows, catalogue);
+    if (olderRanked.length) {
+      console.info(`[BSD ratings] Retained older ratings without using their ranks count=${olderRanked.length} snapshot=${updated} sample=${JSON.stringify(olderRanked.slice(0, 5))}`);
+    }
+    if (staleUnranked.length) {
+      console.info(`[BSD ratings] Older unranked rows=${staleUnranked.length} snapshot=${updated} sample=${JSON.stringify(staleUnranked.slice(0, 5))}`);
+    }
+    const count = teams.filter(team => team.Rank !== null).length;
+    if (count < CLUB_ELO_MIN_ROWS) throw new Error("Incomplete BSD club ratings: " + count);
+    const teamsChanged = hashComparablePayload(teams) !== hashComparablePayload(cachedClubEloTeams);
+    const date = updated.slice(0, 10);
+    const saved = await upsertBsdRecord("bsd_ratings", updated, { rows, teams });
+    if (!saved) throw new Error("Failed to save BSD ratings snapshot");
+    const published = await persistOperationalDatasetSafe(OP_DATASET_CLUB_ELO_TEAMS, teams, {
+      updated_at: updated, source: SOURCE_CLUB_ELO, ttl_seconds: CLUB_ELO_REDIS_TTL_SECONDS,
     });
-    const previousTeams = cachedClubEloTeams;
-    const teams = normalizeClubEloTeamsPayload(result.teams);
-    if (!Array.isArray(teams) || teams.length === 0) {
-      throw new Error("Club rankings update returned no teams");
-    }
-    const teamsChanged = hashComparablePayload(teams) !== hashComparablePayload(previousTeams);
-
+    if (!published) throw new Error("Failed to publish BSD ratings");
     cachedClubEloTeams = teams;
-    recordsFetched = teams.length;
+    clubEloLastUpdated = updated;
+    recordsFetched = count;
     setSourceCacheSize(SOURCE_CLUB_ELO, teams.length);
-    const pollCompletedAtIso = new Date().toISOString();
-    if (teamsChanged || !clubEloLastUpdated || CLUB_RANKING_PROVIDER === "opta") {
-      clubEloLastUpdated = pollCompletedAtIso;
-    }
-    const durationSeconds = Math.max(0, (Date.now() - startedAtMs) / 1000);
-    markClubEloSuccess(pollCompletedAtIso, teams, durationSeconds);
-    if (teamsChanged || CLUB_RANKING_PROVIDER === "opta") {
-      writeClubEloTeams(CLUB_ELO_OUTPUT_PATH, teams);
-      await persistOperationalDatasetSafe(OP_DATASET_CLUB_ELO_TEAMS, teams, {
-        updated_at: clubEloLastUpdated,
-        source: SOURCE_CLUB_ELO,
-        ttl_seconds: CLUB_ELO_REDIS_TTL_SECONDS,
-      });
-      invalidateCacheDomains(["teams"], {
-        updated_at: clubEloLastUpdated,
-        reason: "club_elo_rankings_refresh",
-        source: SOURCE_CLUB_ELO,
-      });
-    }
+    markClubEloSuccess(updated, teams, (Date.now() - startedAtMs) / 1000);
+    invalidateCacheDomains(["teams", "matches"], {
+      updated_at: updated, reason: "club_elo_rankings_refresh", source: SOURCE_CLUB_ELO,
+    });
     success = true;
     logPollSuccess("club_elo_rankings", {
       source: SOURCE_CLUB_ELO,
       trigger,
       count: teams.length,
-      date: result.date,
+      date,
       updated_at: clubEloLastUpdated,
       changed: teamsChanged,
       duration_ms: Date.now() - startedAtMs,
@@ -22544,18 +22511,16 @@ async function updateClubEloTeamsAttempt(options = {}) {
       interval_ms: CLUB_ELO_INTERVAL_MS,
       count: teams.length,
       updated_at: clubEloLastUpdated,
-      date: result.date,
+      date,
     });
     return {
       success: true,
       trigger,
-      date: result.date,
-      url: result.url,
+      date,
+      url: CLUB_RANKING_URL,
       count: teams.length,
-      content_type: result.contentType,
-      bytes: result.byteLength,
-      min_rows: CLUB_RANKING_PROVIDER === "opta" ? 10000 : CLUB_ELO_MIN_ROWS,
-      min_bytes: CLUB_RANKING_PROVIDER === "opta" ? null : CLUB_ELO_MIN_BYTES,
+      content_type: "application/json",
+      min_rows: CLUB_ELO_MIN_ROWS,
       updated_at: clubEloLastUpdated,
     };
   } catch (err) {
@@ -23761,7 +23726,7 @@ const ADMIN_ARCH_COMPONENT_DEFS = Object.freeze([
   { id: "source_bsd_schedule", label: "BSD Schedule Fixtures", short_label: "BSD Schedule", group: "sources", kind: "source" },
   { id: "source_bsd_match_details", label: "BSD Match Details", short_label: "BSD Details", group: "sources", kind: "source" },
   { id: "source_bbc_tables", label: "BBC Tables", short_label: "BBC Tables", group: "sources", kind: "source" },
-  { id: "source_club_elo_rankings", label: CLUB_RANKING_LABEL, short_label: CLUB_RANKING_PROVIDER === "opta" ? "Opta" : "Club Elo", group: "sources", kind: "source" },
+  { id: "source_club_elo_rankings", label: CLUB_RANKING_LABEL, short_label: "BSD", group: "sources", kind: "source" },
   { id: "source_club_elo_fixtures", label: "Club Elo Fixtures", short_label: "Club Elo Fx", group: "sources", kind: "source" },
   { id: "source_football_database", label: "FootballDatabase Rankings", short_label: "FootballDB", group: "sources", kind: "source" },
   { id: "source_national_elo", label: "National Elo Rankings", short_label: "National Elo", group: "sources", kind: "source" },
@@ -24110,8 +24075,7 @@ async function buildAdminArchitectureOverviewPayload() {
   const clubEloFeed = buildUpstreamFeedSnapshot({
     id: COMPONENT_SOURCE_CLUB_ELO,
     title: CLUB_RANKING_LABEL,
-    next_refresh_at: CLUB_RANKING_PROVIDER === "opta"
-      ? new Date(weeklyClubRankingSchedule().next).toISOString() : null,
+    next_refresh_at: clubEloLastUpdated ? new Date(Date.parse(clubEloLastUpdated) + CLUB_ELO_INTERVAL_MS).toISOString() : null,
     runtimeId: COMPONENT_SOURCE_CLUB_ELO,
     url: CLUB_RANKING_URL,
     interval_ms: CLUB_ELO_INTERVAL_MS,
@@ -24751,9 +24715,9 @@ async function buildAdminArchitectureComponentDetail(componentId) {
     },
     source_club_elo_rankings: {
       snapshot: feedSnapshots.club_elo,
-      description: `${CLUB_RANKING_LABEL} feed used to enrich /api/v1/teams responses.`,
-      writes_to: ["operational_redis.club_elo_teams"],
-      used_by: ["metadata_api"],
+      description: `${CLUB_RANKING_LABEL} feed for watchability, Top Teams and team rankings.`,
+      writes_to: ["mongodb.bsd_ratings", "operational_redis.bsd_club_ratings"],
+      used_by: ["metadata_api", "matches_api", "match_monitor"],
       failure_impact: [
         "Club-ranking overlays become stale in /api/v1/teams and clients that display them.",
         "Team matching diagnostics drift until the next successful sync.",
@@ -24773,7 +24737,7 @@ async function buildAdminArchitectureComponentDetail(componentId) {
       snapshot: feedSnapshots.football_database,
       description: "FootballDatabase world club rankings feed with retry/backoff and adaptive concurrency.",
       writes_to: ["operational_redis.football_database_teams"],
-      used_by: ["metadata_api"],
+      used_by: ["metadata_api", "matches_api", "match_monitor"],
       failure_impact: [
         "Club-ranking overlays sourced from FootballDatabase become stale.",
         "Team matching diagnostics for FootballDatabase stop improving until the next success.",
@@ -25238,6 +25202,7 @@ app.get(`${API_PREFIX}/matches`, async (req, res) => {
       bbcRangeDataset.updated_at,
       broadcastPriorities.updatedAt,
       kickoffUpdates.changedAt,
+      clubEloLastUpdated,
       // A deployment can change ratings without changing upstream fixtures.
       new Date(PROCESS_START_TIME_SECONDS * 1000).toISOString(),
     ]);
@@ -26513,16 +26478,9 @@ async function serveTeamsUnmatched(req, res, forcedSource = null) {
     });
     return;
   }
-  const [mergedDataset, clubEloDataset, footballDatabaseDataset, nationalEloDataset] = await Promise.all([
-    getOperationalArrayDataset(OP_DATASET_MERGED_MATCHES, mergedMatchesForResponse()),
-    getOperationalArrayDataset(OP_DATASET_CLUB_ELO_TEAMS, cachedClubEloTeams),
-    getOperationalArrayDataset(
-      OP_DATASET_FOOTBALL_DATABASE_TEAMS,
-      cachedFootballDatabaseTeams
-    ),
-    getOperationalArrayDataset(OP_DATASET_NATIONAL_ELO_TEAMS, cachedNationalEloTeams),
-  ]);
-  const rankedRows = buildRankedTeamsForSource(
+  const { mergedDataset, clubEloDataset, footballDatabaseDataset, nationalEloDataset } =
+    await resolveTeamRankingDatasetsForResponse();
+  const rankedRows = await buildRankedTeamsForSource(
     mergedDataset.items,
     clubEloDataset.items,
     footballDatabaseDataset.items,
@@ -26619,16 +26577,9 @@ app.get(`${API_PREFIX}/teams/:teamName`, async (req, res) => {
     return;
   }
 
-  const [mergedDataset, clubEloDataset, footballDatabaseDataset, nationalEloDataset] = await Promise.all([
-    getOperationalArrayDataset(OP_DATASET_MERGED_MATCHES, mergedMatchesForResponse()),
-    getOperationalArrayDataset(OP_DATASET_CLUB_ELO_TEAMS, cachedClubEloTeams),
-    getOperationalArrayDataset(
-      OP_DATASET_FOOTBALL_DATABASE_TEAMS,
-      cachedFootballDatabaseTeams
-    ),
-    getOperationalArrayDataset(OP_DATASET_NATIONAL_ELO_TEAMS, cachedNationalEloTeams),
-  ]);
-  const rankedRows = buildRankedTeamsForSource(
+  const { mergedDataset, clubEloDataset, footballDatabaseDataset, nationalEloDataset } =
+    await resolveTeamRankingDatasetsForResponse();
+  const rankedRows = await buildRankedTeamsForSource(
     mergedDataset.items,
     clubEloDataset.items,
     footballDatabaseDataset.items,
@@ -27759,16 +27710,12 @@ app.get(`${API_PREFIX}/status`, async (_req, res) => {
     club_elo_count: clubEloDataset.items.length,
     club_elo_last_updated: clubEloDataset.updated_at || clubEloLastUpdated,
     club_ranking_provider: CLUB_RANKING_PROVIDER,
-    club_ranking_schedule: CLUB_RANKING_PROVIDER === "opta" ? "Sunday 09:00 Europe/London" : "interval",
-    club_ranking_next_refresh_at: CLUB_RANKING_PROVIDER === "opta"
-      ? new Date(weeklyClubRankingSchedule().next).toISOString() : null,
+    club_ranking_schedule: "interval",
+    club_ranking_next_refresh_at: clubEloLastUpdated ? new Date(Date.parse(clubEloLastUpdated) + CLUB_ELO_INTERVAL_MS).toISOString() : null,
     club_ranking_url: CLUB_RANKING_URL,
-    club_elo_base_url: CLUB_ELO_BASE_URL,
-    club_elo_output_path: path.resolve(CLUB_ELO_OUTPUT_PATH),
-    club_elo_timezone: CLUB_ELO_TIMEZONE,
+    club_elo_base_url: CLUB_RANKING_URL,
     club_elo_interval_ms: CLUB_ELO_INTERVAL_MS,
     club_elo_min_rows: CLUB_ELO_MIN_ROWS,
-    club_elo_min_bytes: CLUB_ELO_MIN_BYTES,
     club_elo_match_min_confidence: CLUB_ELO_MATCH_MIN_CONFIDENCE,
     club_elo_manual_mappings_path: path.resolve(CLUB_ELO_MANUAL_MAPPINGS_PATH),
     club_elo_manual_mappings_count: manualClubEloMappings.size,
@@ -27884,7 +27831,6 @@ app.get(`${API_PREFIX}/status`, async (_req, res) => {
 
 loadRecentFromDisk();
 loadLeagueTablesFromDisk();
-loadClubEloFromDisk();
 loadClubEloFixturesFromDisk();
 loadFootballDatabaseFromDisk();
 loadNationalEloFromDisk();
@@ -28528,9 +28474,9 @@ app.post(`${API_PREFIX}/live-activity/activity-ended`, async (req, res) => {
   } = req.body || {};
   const resolvedDeviceToken = req.deviceToken || normalizeDeviceToken(deviceToken);
   const normalizedActivityId = normalizeDeviceToken(activityId);
-  const normalizedActiveActivityCount = Number.isFinite(Number(activeActivityCount))
-    ? Math.max(0, Math.floor(Number(activeActivityCount)))
-    : null;
+  const count = typeof activeActivityCount === "string" && /^\d+$/.test(activeActivityCount)
+    ? Number(activeActivityCount) : activeActivityCount;
+  const normalizedActiveActivityCount = Number.isSafeInteger(count) && count >= 0 ? count : null;
   const normalizedActivityGeneratedAtEpochSeconds = Number.isFinite(Number(activityGeneratedAtEpochSeconds))
     ? Math.floor(Number(activityGeneratedAtEpochSeconds))
     : null;
@@ -28637,7 +28583,7 @@ app.post(`${API_PREFIX}/live-activity/activity-ended`, async (req, res) => {
       lastScoreHash: null,
       lastMode: null,
       lastEndedAt: nowIso,
-      lastEndedActivityId: normalizedActivityId || acceptedLiveActivity.currentActivityId || null,
+      lastEndedActivityId: normalizedActivityId || null,
       lastEndedActivityGeneratedAtEpochSeconds: normalizedActivityGeneratedAtEpochSeconds,
       lastEndedReason: normalizedReason,
       lastEndedActiveActivityCount: normalizedActiveActivityCount,
@@ -28725,6 +28671,30 @@ app.post(`${API_PREFIX}/live-activity/foreground-start-failed`, async (req, res)
 // Ingest diagnostics written by the widget extension into the shared app-group
 // container. Widget extensions cannot perform network I/O, so the app flushes these
 // lines on foreground/activity observer events.
+// Keep client registration evidence in the existing bounded per-device history.
+// Accept only known stages and ActivityKit UUIDs, never raw tokens or error bodies.
+const registrationStages = new Set([
+  "waiting_for_token", "observer_restarted", "token_available", "registered",
+  "registration_failed", "refresh_timeout", "refresh_retry", "refresh_failed",
+]);
+app.post(`${API_PREFIX}/live-activity/registration-diagnostics`, async (req, res) => {
+  setCacheOnlyHeaders(res);
+  const device = req.deviceToken || normalizeDeviceToken(req.body?.deviceToken);
+  const { stage, activityId = null } = req.body || {};
+  if (!device || !registrationStages.has(stage) || (activityId !== null &&
+      (typeof activityId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(activityId)))) {
+    return res.status(400).json({ success: false });
+  }
+  try {
+    const record = { record_type: "client_registration", current_activity_id: activityId, decision_type: stage };
+    await saveLiveActivityDebugRecord(device, record);
+    console.log(`[API] Live Activity registration ${JSON.stringify({ device: device.slice(0, 12), activityId, stage })}`);
+    return res.status(200).json({ success: true });
+  } catch {
+    return res.status(503).json({ success: false });
+  }
+});
+
 app.post(`${API_PREFIX}/live-activity/widget-diagnostics`, async (req, res) => {
   setCacheOnlyHeaders(res);
 
@@ -32921,6 +32891,19 @@ async function bootstrapOperationalState(options = {}) {
   loadMissingTeamLogosFromDisk();
 
   await hydrateOperationalStateFromRedis({ skipMatchDetails: mode === "monitor" });
+  if (!cachedClubEloTeams.length) {
+    const [latest] = await getBsdRecords("bsd_ratings", {}, {
+      sort: { _id: -1 }, limit: 1, projection: { "payload.teams": 1 },
+    });
+    if (latest?.payload?.teams?.length) {
+      cachedClubEloTeams = normalizeClubEloTeamsPayload(latest.payload.teams);
+      clubEloLastUpdated = latest._id;
+      markClubEloSuccess(clubEloLastUpdated, cachedClubEloTeams);
+      await persistOperationalDatasetSafe(OP_DATASET_CLUB_ELO_TEAMS, cachedClubEloTeams, {
+        updated_at: clubEloLastUpdated, source: SOURCE_CLUB_ELO, ttl_seconds: CLUB_ELO_REDIS_TTL_SECONDS,
+      });
+    }
+  }
   let seedResult = { seeded: false, reason: "redis_has_state" };
 
   if (mode === "scraper") {
@@ -32945,10 +32928,7 @@ async function bootstrapOperationalState(options = {}) {
     }
 
     void updateLeagueTables({ trigger: "startup_bootstrap" });
-    if (CLUB_RANKING_PROVIDER !== "opta" || !cachedClubEloTeams.length ||
-        clubRankingRefreshDue(clubEloLastSuccessAt || clubEloLastUpdated)) {
-      void updateClubEloTeams({ trigger: "startup_catchup" });
-    }
+    void updateClubEloTeams({ trigger: "startup_catchup" });
     if (CLUB_ELO_FIXTURES_ENABLED) void updateClubEloFixtures({ trigger: "startup_bootstrap" });
     if (FOOTBALL_DATABASE_ENABLED) void updateFootballDatabaseTeams({ trigger: "startup_bootstrap" });
     void updateNationalEloTeams({ trigger: "startup_bootstrap" });
@@ -33172,17 +33152,9 @@ function startScraperIntervals() {
     console.warn("[TVListings] Startup stale refresh failed:", error.message || error);
   });
 
-  const clubEloInterval =
-    Number.isFinite(CLUB_ELO_INTERVAL_MS) && CLUB_ELO_INTERVAL_MS > 0
-      ? CLUB_ELO_INTERVAL_MS
-      : 12 * 60 * 60 * 1000;
-  if (CLUB_RANKING_PROVIDER === "opta") {
-    scheduleClubRankingWeeklyRefresh();
-  } else {
-    registerRuntimeInterval(() => {
-      void updateClubEloTeams({ trigger: "interval" });
-    }, clubEloInterval);
-  }
+  registerRuntimeInterval(() => {
+    void updateClubEloTeams({ trigger: "interval" });
+  }, CLUB_ELO_INTERVAL_MS);
 
   const clubEloFixturesInterval =
     Number.isFinite(CLUB_ELO_FIXTURES_INTERVAL_MS) && CLUB_ELO_FIXTURES_INTERVAL_MS > 0
@@ -33424,6 +33396,7 @@ app.post(`${API_PREFIX}/test-harness/match/delete`, (req, res) => {
 });
 
 // ===== Match Monitoring for Push Notifications =====
+const { reserveActivityStart } = require("./live_activity_start_policy");
 const matchMonitor = require("./match_monitor");
 
 const SERVER_BASE_URL = `http://localhost:${PORT}${API_PREFIX}`;
@@ -33657,35 +33630,45 @@ function liveActivityForegroundReconcileDecision({
   reportedActiveCount = null,
   reportedActiveActivityIds = [],
   invalidatedActivityId = null,
+  liveActivity = {},
+  nowMs = Date.now(),
   hasFreshCurrentServerActivity = false,
   hasFreshPendingStart = false,
   hasRecentDispatch = false,
 } = {}) {
   const isForegroundClient = trigger === "app_foreground";
+  const backgroundRefresh = trigger === "activity_background_refresh";
   const normalizedInvalidatedActivityId = normalizeDeviceToken(invalidatedActivityId);
   const normalizedReportedActivityIds = Array.isArray(reportedActiveActivityIds)
     ? reportedActiveActivityIds.map((activityId) => normalizeDeviceToken(activityId)).filter(Boolean)
     : [];
+  // An accepted start can be visible without ever acquiring an update token.
+  // Only replace it when the foreground client confirms that exact survivor.
+  const tokenMissingTooLong = reportedActiveCount === 1 &&
+    normalizedReportedActivityIds.length === 1 &&
+    normalizedReportedActivityIds[0] === liveActivity.currentActivityId &&
+    !liveActivity.currentActivityPushToken &&
+    nowMs - Date.parse(liveActivity.lastStartAt || "") >= LIVE_ACTIVITY_PENDING_START_GRACE_MS;
   const requiresActivityRestart = Boolean(
     isForegroundClient &&
     reportedActiveCount > 0 &&
-    normalizedInvalidatedActivityId &&
-    normalizedReportedActivityIds.includes(normalizedInvalidatedActivityId)
+    (tokenMissingTooLong || (normalizedInvalidatedActivityId &&
+      normalizedReportedActivityIds.includes(normalizedInvalidatedActivityId)))
   );
   const hasHealthyReportedLocalActivity =
     isForegroundClient && reportedActiveCount > 0 && !requiresActivityRestart;
   const allowForegroundStartFromForegroundClient =
     isForegroundClient && reportedActiveCount === 0;
-  const shouldSuppressForegroundStart =
-    hasHealthyReportedLocalActivity ||
+  const shouldSuppressForegroundStart = !requiresActivityRestart && (
+    backgroundRefresh || hasHealthyReportedLocalActivity ||
     (!allowForegroundStartFromForegroundClient && hasFreshCurrentServerActivity) ||
     hasFreshPendingStart ||
-    (!allowForegroundStartFromForegroundClient && hasRecentDispatch && hasFreshCurrentServerActivity);
+    (!allowForegroundStartFromForegroundClient && hasRecentDispatch && hasFreshCurrentServerActivity));
 
   return {
     isForegroundClient,
     shouldSuppressForegroundStart,
-    shouldPrepareForegroundContent: isForegroundClient || !shouldSuppressForegroundStart,
+    shouldPrepareForegroundContent: backgroundRefresh || isForegroundClient || !shouldSuppressForegroundStart,
     requiresActivityRestart,
   };
 }
@@ -33750,7 +33733,10 @@ app.post(`${API_PREFIX}/live-activity/reconcile`, async (_req, res) => {
           .map((activityId) => normalizeDeviceToken(activityId))
           .filter(Boolean)
       : [];
-    if (reportedActiveCount === 0 && userDeviceToken) {
+    const backgroundRefresh = trigger === "activity_background_refresh";
+    const remoteStartInFlight = trigger === "app_foreground" && reportedActiveCount === 0 &&
+      userDeviceToken && !reserveActivityStart(userDeviceToken, "foreground");
+    if (reportedActiveCount === 0 && userDeviceToken && !backgroundRefresh && !remoteStartInFlight) {
       try {
         const record = await getUserPreferences(userDeviceToken);
         const liveActivity =
@@ -33803,7 +33789,8 @@ app.post(`${API_PREFIX}/live-activity/reconcile`, async (_req, res) => {
       }
     }
 
-    const result = await matchMonitor.runLiveActivityEvaluationNow({
+    // Background refresh only reads the presentation for an existing activity.
+    const result = backgroundRefresh ? { success: true } : await matchMonitor.runLiveActivityEvaluationNow({
       userDeviceToken,
       trigger,
       forceDispatch,
@@ -33824,6 +33811,7 @@ app.post(`${API_PREFIX}/live-activity/reconcile`, async (_req, res) => {
     let foregroundStart = null;
     let foregroundUpdate = null;
     let requiresActivityRestart = false;
+    let retryForegroundStart = false;
     if (userDeviceToken) {
       try {
         const record = await getUserPreferences(userDeviceToken);
@@ -33843,6 +33831,7 @@ app.post(`${API_PREFIX}/live-activity/reconcile`, async (_req, res) => {
             trigger,
             reportedActiveCount,
             reportedActiveActivityIds,
+            liveActivity,
             invalidatedActivityId: liveActivity.invalidatedActivityId,
             hasFreshCurrentServerActivity,
             hasFreshPendingStart,
@@ -33909,13 +33898,20 @@ app.post(`${API_PREFIX}/live-activity/reconcile`, async (_req, res) => {
                 presentation.fantasyCurrentScore
               );
 
-              if (isForegroundClient) {
+              // Older clients also start from foregroundUpdate when empty.
+              // Withhold both envelopes while a remote start is in flight.
+              const needsStart = reportedActiveCount === 0 || foregroundDecision.requiresActivityRestart;
+              const canStart = !isForegroundClient || !needsStart ||
+                (!remoteStartInFlight && (!hasFreshPendingStart || foregroundDecision.requiresActivityRestart) &&
+                  reserveActivityStart(userDeviceToken, "foreground"));
+              retryForegroundStart = isForegroundClient && needsStart && !canStart;
+              if (backgroundRefresh || (isForegroundClient && (reportedActiveCount > 0 || canStart))) {
                 // Give the app the same canonical state even when APNs accepted the
                 // update. ActivityKit notifications aren't guaranteed to arrive, so
                 // foreground reconciliation also repairs a locally stale activity.
                 foregroundUpdate = { contentState };
               }
-              if (!shouldSuppressForegroundStart) {
+              if (canStart && !shouldSuppressForegroundStart) {
                 foregroundStart = { contentState };
                 requiresActivityRestart = foregroundDecision.requiresActivityRestart;
               }
@@ -33959,6 +33955,7 @@ app.post(`${API_PREFIX}/live-activity/reconcile`, async (_req, res) => {
       foregroundStart,
       foregroundUpdate,
       requiresActivityRestart,
+      retryForegroundStart,
       ...result,
     }, teamShortNameLookup));
   } catch (error) {
@@ -34148,6 +34145,16 @@ function startApiRuntime() {
   scheduleEplSeasonStatusDailyRefresh();
   scheduleDeferredApiWarmTasks();
 
+  const refreshWatchability = async () => {
+    const matches = await getBsdMatchesForServing();
+    if (!matches.length) return;
+    if (cachedClubEloTeams.length) await watchabilitySnapshots.refresh(matches);
+  };
+  const captureScores = () => operationalBootstrapPromise.then(refreshWatchability)
+    .catch(error => console.warn("[watchability snapshots]", error.message));
+  void captureScores();
+  registerRuntimeInterval(captureScores, 30000);
+
   const refreshKickoffUpdates = () => getBsdMatchesForServing()
     .then(matches => kickoffUpdates.refresh(matches))
     .catch(error => console.warn("[kickoff updates]", error.message));
@@ -34298,6 +34305,7 @@ module.exports = {
     normalizeTeamName,
     findBestClubEloMatch,
     buildRankedTeamsForSource,
+    watchabilityRivalryForMatch,
     toTeamsApiTeamPayload,
     findBestNationalEloMatch,
     normalizeTeamShortNameEntry,

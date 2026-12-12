@@ -80,6 +80,18 @@ rtk ssh sky 'journalctl --user -u top-scores-scout-evaluation -n 30 --no-pager'
 
 The weekly report lists pending weeks, errors and settled comparisons. Totals separate prospective and retrospective alternatives and include points, difference against published Scout and wins, ties and losses. Empty totals mean there are no graded weeks in that group. Each revision file contains the actual line-ups, coverage and calculation time. Preserve the data directory across releases.
 
+### Three additional comparisons from GW15, December 2026
+
+The evaluator reads the matching compressed forecast revision from `fantasy_scout_projections`. It reuses the publisher’s resolved line-up roles and checks every first-week points and appearance forecast before applying the first two changes. The public Scout keeps its original settings.
+
+- `relativeFixtures` scales attacking returns against the club’s own last ten matches, with five prior matches at 1.42 goals, and solves a fresh squad.
+- `captaincy` keeps all 15 published players and bench order. It chooses captain and vice using ten matches, 45% underlying attacking weight and twelve prior matches for appearance smoothing.
+- `legacyBlend` solves a fresh squad using equal weights for published and genuine archived Assistant Manager forecasts. It requires complete legacy coverage. The older `blend` uses official FPL forecasts instead.
+
+Each calculation is frozen separately under `data/alternatives/` by revision and model. In `results.json`, use **each model’s own** `alternatives[name].preDeadline` when reviewing these three. The top-level timestamp belongs to the original experiments. Missing inputs and failed reproductions appear as per-model errors and are retried. Only the final published revision counts. The snapshot-only CLI lacks compressed inputs and runs the original comparisons only.
+
+Review after approximately ten settled weeks from GW15. Use matched prospective weeks, points gained per week, wins/ties/losses, captain and substitution effects, and sensitivity to the largest gain. Report gaps separately. GW14 is retrospective for all three. No model is promoted automatically.
+
 ### Automatic expert comparisons
 
 The [expert timer](../ops/systemd/top-scores-scout-experts.timer) runs separately from model evaluation. For weeks with a public Scout snapshot, it checks the Fantasy Football Scout homepage pitch and the Premier League news sitemap and Scout Selection article. It checks hourly, every five minutes within 48 hours of deadline and every minute in the final hour. The timer wakes each minute to decide which checks are due.
@@ -96,7 +108,7 @@ Run from the repository root. The evaluator has its own dependencies and copies 
 
 ```sh
 rtk ssh sky 'mkdir -p ~/.local/share/top-scores-scout-evaluation/app ~/.config/systemd/user'
-rtk proxy bash -c 'cd api && rsync -aR fantasy_team_short_name_mappings.json scout/{backtest,planner,projection,score}.js scout/fixture.cjs scout/study/{run,shadow,study.test,experts,experts.test}.js sky:.local/share/top-scores-scout-evaluation/app/'
+rtk proxy bash -c 'cd api && rsync -aR fantasy_team_short_name_mappings.json scout/{backtest,planner,projection,score}.js scout/fixture.cjs scout/study/{run,shadow,alternatives,study.test,experts,experts.test}.js sky:.local/share/top-scores-scout-evaluation/app/'
 rtk scp ops/systemd/top-scores-scout-evaluation.service ops/systemd/top-scores-scout-experts.{timer,service} sky:.config/systemd/user/
 rtk ssh sky 'cd ~/.local/share/top-scores-scout-evaluation/app && npm install --ignore-scripts --save-exact mongodb@6.21.0 highs@1.16.0 cheerio@1.2.0 && node --test scout/study/*.test.js'
 rtk ssh sky 'systemctl --user daemon-reload && systemctl --user enable --now top-scores-scout-experts.timer && systemctl --user enable top-scores-scout-evaluation && systemctl --user restart top-scores-scout-evaluation'

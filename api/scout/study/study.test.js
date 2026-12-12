@@ -99,3 +99,92 @@ test("continuous evaluation reuses identical revisions, notices settlement and s
   assert.equal(read("results")[0].status, "error");
   assert.deepEqual(read("totals").prospective, {});
 });
+
+test("new alternatives freeze independently, retry missing inputs and never inherit an earlier timestamp", async (t) => {
+  const { project } = require("../projection");
+  const { totals } = require("./shadow");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scout-alternatives-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const s = sample(30);
+  const teams = Array.from({ length: 20 }, (_, id) => ({ id, name: "Club" + id, short_name: "T" + id }));
+  const input = {
+    weeks: [15],
+    now: Date.now(),
+    history: {},
+    predictions: [],
+    lineups: {},
+    events: [
+      {
+        status: "finished",
+        event_date: "2025-01-01",
+        home_team: "Club0",
+        away_team: "Club1",
+        home_score: 5,
+        away_score: 0,
+      },
+    ],
+    fixtures: teams
+      .slice(0, 10)
+      .map(({ id }) => ({ id, event: 15, team_h: id, team_a: id + 10, kickoff_time: "2027-01-01" })),
+    bootstrap: {
+      teams,
+      events: [],
+      elements: s.players.map((p) => ({
+        id: p.id,
+        team: p.team,
+        element_type: p.pos,
+        web_name: p.name,
+        now_cost: 45,
+        minutes: 900,
+        starts: 10,
+        goals_scored: 3,
+      })),
+    },
+    legacy: Object.fromEntries(s.players.map((p) => [p.id, p.id / 5])),
+  };
+  s.players = project({ ...input, matchTeam: (a, b) => a === b });
+  s.standard = await select(s.players);
+  s.deadline = new Date(Date.now() + 600000).toISOString();
+  s.updated = new Date().toISOString();
+  const doc = { revision: s.revision, compressed: require("node:zlib").gzipSync(JSON.stringify(input)) };
+  const { replay } = require("./alternatives");
+  const forecast = replay(s, doc);
+  assert.ok(forecast({ relativeAttack: true })[0].weekly[0].points < s.players[0].weekly[0].points);
+  assert.throws(() => replay(s, { ...doc, revision: "other" }));
+  const first = await record(dir, s, null, {}, async () => null);
+  assert.match(first.alternatives.captaincy.error, /Missing matching/);
+  assert.equal(first.alternatives.legacyBlend.preDeadline, true);
+  const r = {
+    participated: s.players.map((p) => p.id),
+    actual: Object.fromEntries(s.players.map((p) => [p.id, 2])),
+    score: 24,
+  };
+  const next = await record(dir, s, r, {}, async () => doc);
+  assert.deepEqual(next.alternatives.legacyBlend, first.alternatives.legacyBlend);
+  for (const name of ["captaincy", "relativeFixtures", "legacyBlend"])
+    assert.equal(next.scores[name].score, 24);
+  const file = path.join(dir, "alternatives", next.key + "-captaincy.json");
+  const saved = JSON.parse(fs.readFileSync(file));
+  assert.deepEqual(saved.pick.ids, s.standard.ids);
+  fs.writeFileSync(file, JSON.stringify({ ...saved, generated: s.deadline }));
+  const again = await record(dir, s, r, {}, async () => {
+    throw Error("must reuse archive");
+  });
+  const summary = totals([again]);
+  assert.equal(summary.retrospective.captaincy.weeks, 1);
+  assert.equal(summary.prospective.captaincy, undefined);
+  assert.equal(summary.prospective.relativeFixtures.ties, 1);
+});
+
+test("captaincy preserves bench order, considers vice fallback and ignores bench hauls", () => {
+  const { captaincy } = require("./alternatives");
+  const s = sample(15);
+  for (const p of s.players) p.weekly[0] = { points: 1, play: 1 };
+  s.players[0].weekly[0] = { points: 5, play: 0.6 };
+  s.players[1].weekly[0].points = 6;
+  s.players[14].weekly[0].points = 20;
+  const ids = s.players.map((p) => p.id);
+  const pick = captaincy({ ids }, s.players);
+  assert.deepEqual([pick.captain, pick.vice], [1, 2]);
+  assert.deepEqual(pick.ids, ids);
+});

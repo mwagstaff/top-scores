@@ -59,7 +59,7 @@ struct TopTeamsPresetDefinition: Codable, Equatable, Sendable {
         id: FixtureViewOptionID.topTeamsPreset,
         revision: "bundled-1",
         title: "Top teams",
-        clubEloThreshold: 1750,
+        clubEloThreshold: 1790,
         premierLeagueCompetitionID: "premier-league",
         championsLeagueCompetitionID: "uefa-champions-league",
         otherUEFACompetitionIDs: [
@@ -74,7 +74,7 @@ struct TopTeamsPresetDefinition: Codable, Equatable, Sendable {
             "Any match involving Real Madrid, Barcelona or Bayern Munich",
             "Every Champions League league-phase or knockout match",
             "Champions League qualifying and other UEFA club matches involving UK or Irish clubs",
-            "Champions League qualifying and other UEFA club matches involving major Club Elo teams",
+            "Champions League qualifying and other UEFA club matches involving highly rated clubs",
         ],
         unconditionalTeams: Self.fallbackTeams([
             ("England", []),

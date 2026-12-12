@@ -12,7 +12,7 @@ flowchart LR
     BBCR[BBC Scores/Fixtures Range]
     BBCD[BBC Match Details]
     BBCT[BBC Tables]
-    CE[Opta Power Rankings]
+    CE[BSD Global Ratings]
     CEF[Club Elo Fixtures]
     FD[FootballDatabase Rankings]
     NE[National Elo Rankings]
@@ -68,7 +68,7 @@ flowchart LR
 | BBC Scores/Fixtures Range | Broad past/future fixture coverage | Every 1 hour | No explicit retry in scheduler; multi-page fetch with configured concurrency | `bbc_range_matches`, `merged_matches` |
 | BBC Match Details | Detailed scorers/cards/lineups/aggregate state for in-progress matches | Every 10 seconds | Per-target failures are logged and skipped; remaining targets continue | `match_details` |
 | BBC Tables | League tables plus EPL team list | Tables every 2 minutes, EPL team list every 24 hours | No explicit retry in scheduler | `league_tables`, `premier_league_teams` |
-| Opta Power Rankings | Club ranking metadata | Sunday 09:00 Europe/London | Existing Elo import retry/backoff | `club_elo_teams` |
+| BSD Global Ratings | Club ranking metadata | Every two hours | Existing Elo import retry/backoff | `bsd_club_ratings` |
 | Club Elo Fixtures | Fixture-level probability metadata | Every 12 hours | No explicit retry in scheduler | enriches `match_details` |
 | FootballDatabase Rankings | Club ranking metadata | Every 12 hours | Explicit retry with exponential backoff and adaptive concurrency | `football_database_teams` |
 | National Elo Rankings | International ranking metadata | Every 12 hours | Explicit retry with exponential backoff | `national_elo_teams` |
@@ -93,7 +93,7 @@ flowchart LR
 | `/api/v1/matches/:matchId` and `/api/v1/bbc/details` | `match_details` with in-memory fallback payload | BBC live, BBC match details, Club Elo fixtures | Detailed scorers/cards/lineups/aggregate data can be stale or missing |
 | `/api/v1/matches/states` | `match_details` | BBC live, BBC match details | Can still hydrate misses from Redis, but freshness depends on detail polling |
 | `/api/v1/competitions` and `/api/v1/channels` | `merged_matches` | BSD projection with matched supplementary LiveFootballOnTV channels | Lists become stale if merged cache or Redis copy drifts |
-| `/api/v1/teams*` | `merged_matches`, `club_elo_teams`, `football_database_teams`, `national_elo_teams`, `premier_league_teams` | Match feeds + ranking feeds + BBC tables | Team metadata and ranking overlays become stale; endpoint still works from older snapshots if available |
+| `/api/v1/teams*` | `merged_matches`, `bsd_club_ratings`, `football_database_teams`, `national_elo_teams`, `premier_league_teams` | Match feeds + ranking feeds + BBC tables | Team metadata and ranking overlays become stale; endpoint still works from older snapshots if available |
 | `/api/v1/tables*` | `league_tables` | BBC tables | Tables become stale or unavailable if both Redis and memory copies are bad |
 | Fantasy endpoints under `/api/v1/fantasy/*` | FPL bootstrap, fixtures, event live caches | FPL API | Fantasy gameweek/bootstrap/score/recommendation features return stale data or `503` when caches are missing |
 | Match monitor, push notifications, Live Activities | Redis `merged_matches`, `recent_matches`, `match_details`, Redis user preferences, BBC live text | Operational Redis + BBC match details/live text | Notification decisions and live activities degrade or stop if Redis operational state or user preferences are unavailable |
@@ -107,7 +107,7 @@ flowchart LR
 | BBC Range | Broad fixture/result coverage degrades; new fixtures may not appear |
 | BBC Match Details | Rich match detail pages degrade; monitor/event decisions lose detail |
 | BBC Tables | `/api/v1/tables` and EPL-team filters go stale |
-| Opta Power Rankings | Club ranking overlays go stale; last good snapshot remains available |
+| BSD Global Ratings | Club ranking overlays go stale; last good snapshot remains available |
 | Club Elo Fixtures | Match-detail probability enrichment stops updating, but core fixture/result APIs still work |
 | FootballDatabase | FootballDatabase-based ranking overlays go stale |
 | National Elo | International ranking overlays go stale |
@@ -148,7 +148,7 @@ flowchart LR
 - `merged_matches`
 - `premier_league_teams`
 - `league_tables`
-- `club_elo_teams`
+- `bsd_club_ratings`
 - `football_database_teams`
 - `national_elo_teams`
 - `missing_team_logos`
@@ -321,22 +321,20 @@ Grouped standings expose each group's promotion/qualification/relegation bands a
 
 The web and iOS portrait loaders treat decoded 1×1 responses as missing images and fall back to player initials. This is required because the BSD image proxy can return a successful 1×1 missing-image response rather than an HTTP error.
 
-### Top Teams eligibility (November 2026)
+### Top Teams eligibility (December 2026)
 
 `api/top_teams_config.json` owns the Top Teams rules shared by fixtures, the
 website, notifications and Live Activities. For Champions League qualifying and
-other UEFA club matches, a club qualifies at a compatibility score of **1,800**,
-or **1,750** if it is one of the 24 configured `established_major_clubs`.
-Opta contestant IDs identify those clubs; exact configured names/aliases support
-the legacy Club Elo provider. A club with another Opta ID cannot inherit the
-lower threshold through a matching name. Ratings themselves remain unchanged.
+other UEFA club matches, a club qualifies at a global rating of **1,790**,
+or **1,730** if it is one of the 24 configured `established_major_clubs`.
+BSD team IDs identify the curated clubs. Both thresholds use raw global ratings.
 
 The existing exceptions remain: current Premier League clubs, the configured
 international teams and Real Madrid/Barcelona/Bayern in any competition;
 Champions League league-phase/knockout fixtures; and UK/Irish clubs in UEFA
 fixtures. Either opponent may qualify a match. The curated list is not an
 unconditional inclusion list: Ajax, Feyenoord, Marseille and Frankfurt still
-need to meet the 1,750 floor for this particular rule.
+need to meet the 1,730 floor for this particular rule.
 
 `/api/v1/match-view-presets/top-teams` exposes both thresholds, the curated list,
 and resolved `conditional_uefa_teams`/`major_teams`. Existing iOS clients consume
@@ -348,68 +346,37 @@ preset and filtered matches after deployment, including Rennes–Olympiacos bein
 absent and the retained clubs being present. Do not infer APNs device delivery
 from these eligibility checks.
 
-### Ranking sources (October 2026)
+### Ranking sources
 
-Club rankings default to **Opta Power Rankings**, using the embedded men's dataset in
-`https://dataviz.theanalyst.com/opta-power-rankings/index.js`. The project owner confirmed
-permission for internal, personal, non-commercial use. This is a dashboard integration,
-not a supported data API: a bundle format change can require a parser update.
+The scraper reads BSD `/api/v2/ratings/` on startup and every two hours. Only
+`ok` global scores qualify. League-relative scores cannot substitute for missing
+global ratings. National Elo stays separate. The old `source=opta` query alias
+selects the active club feed for installed clients. Use `GlobalRank` for BSD order.
+Public `OverallRank` and `TypeRank` describe the local list.
 
-`CLUB_RANKING_PROVIDER=opta` is the default; `clubelo` restores the previous importer.
-`OPTA_RANKINGS_URL` overrides the bundle URL. Opta runs each Sunday at 09:00 Europe/London, following UK daylight-saving time.
-The scraper runtime owns the timer; the API reports the calendar-derived
-`club_ranking_next_refresh_at`. Startup only fetches if no cached data
-exists or the last successful import predates the latest Sunday slot; restarts otherwise
-reuse the cache. The legacy Club Elo provider retains its interval settings. Output path,
-storage keys, retry/backoff and last-good-data fallback remain; Redis retention defaults
-to 28 days so a failed week does not expire the cached dataset. Successful checks persist
-their completion timestamp even when ratings are unchanged.
-Opta publishes on weekdays; imports reject dates older than seven days, malformed or
-ambiguous men's data, duplicate contestant IDs, invalid ratings, and fewer than 10,000
-named teams. Fetches have a 45-second timeout and a 40 MiB cap. Downloaded code is never
-executed. The men's Premier League competition ID distinguishes the women's dataset.
+Mongo stores timestamped imports in `bsd_ratings`. Redis serves `bsd_club_ratings`.
+A failed import keeps the last usable data. Check pagination, freshness and rank
+continuity before retrying. Existing alerts retain the `club_elo_rankings` label.
 
-The public `source=clubelo` selector remains a compatibility alias for the active club
-provider; `source=opta` also resolves to that selector. National teams still use National
-Elo. Each matched Opta row exposes `Datasource: ["Opta Power Rankings"]`, `OptaRating`
-(the original 0–100 score), `OptaId` (contestant ID), `RatingUpdatedAt` (publication date),
-and `RatingModel: "opta-compat-v1"`.
+Watchability v10 retains the v9 calibration. It moves BSD strength a quarter of the way towards 1800, capped at
+75 points in either direction. This keeps the existing star bands while allowing
+for the wider spread. In the 6 December comparison of 205 televised matches,
+19 changed star bands with this adjustment versus 28 with raw BSD points,
+holding other inputs fixed. Recheck after provider model changes.
+Edit `api/watchability_config.json` and redeploy the API services to change
+featured BSD club IDs, domestic leagues or rivalry tiers. These lists are
+independent of Top Teams and notification subscriptions. IDs take precedence
+over names. UEFA Champions, Europa and Conference League matches gain four
+points when both sides rank in the top 100 and either is featured. Two featured
+clubs in a configured domestic league get at least three stars, or four if both
+rank in the top 50. Missing ranks cannot qualify for either rank-based boost.
+Iconic rivalries retain their five-star minimum and stakes bonus. Major and
+significant rivalries have four- and three-star minima. Only the highest floor
+applies. National fixtures retain their own scoring.
 
-Existing `Points`/internal `Elo` consumers receive `max(0, 21 * OptaRating - 85)`, rounded
-to two decimals. This is a fixed **compatibility score, not an Elo rating**. It approximates
-the existing scale for watchability, club/national ordering and the 1,750 top-club threshold
-(equivalent to Opta 87.38). Calibration used 256 unambiguous, country-matched clubs with
-Opta ratings >=65 from the October 23 Opta / October 24 Club Elo snapshots; least-squares
-fit was 20.94 * rating - 81.74. Lower scores are extrapolated; rankings and match scores
-will change with the new model. The raw Opta score remains available for future tuning.
-
-Worldwide names use exact matching and reviewed contestant-ID overrides in
-`api/opta_team_mappings.json`. Ambiguous names remain unmatched. Fuzzy Club Elo aliases
-are not applied to Opta; reserve-team suffixes are preserved and deduplication uses
-Opta IDs. Review new unmatched names against country and competition before adding IDs.
-
-The October 26 dry run on Sky fetched 14,445 named men's teams, dated October 23.
-The previous 755-name club-list snapshot matched 744 names; the unmatched remainder
-includes national teams and obscure clubs. These counts are a snapshot, not a permanent
-coverage guarantee. National Elo handling is unchanged.
-
-Monitoring keeps the registered `club_elo_rankings` source/alert identity, so the existing
-retry, alert resolution and last-good-data behavior continue without new alert rules.
-After four failed attempts (5/10/20-second backoff plus jitter), an Opta failure is sent
-to the active Alertmanager and remains active for eight days, covering the next weekly
-run. Success explicitly resolves it. The owning responder routes ordinary alerts to
-AIOps and Pushover; the Pushover receiver also mirrors notifications to Gmail via SMTP.
-Notifications repeat under the existing Alertmanager policy (normally four hours).
-A failed alert delivery is retried three times and logged.
-October 26 delivery verification used the disposable unregistered service
-`opta-weekly-delivery-test` (fingerprint `13e963b01fe3647e`). The owning Alertmanager
-recorded one email, Pushover and webhook delivery each, with no failed-delivery increase;
-AIOps recorded receipt without recovery actions. The fixture was explicitly resolved and
-confirmed absent from active alerts. Production imports were not forced to fail.
-Admin feed labels and URLs report the selected provider. On failure, inspect the fetch
-status, publication date and parser validation; do not restart the API to repair an
-upstream outage. `CLUB_RANKING_PROVIDER=clubelo` is an explicit rollback, subject to that
-source's availability. A provider switch takes effect on the next successful import.
+The API saves changed scores during the six hours before kickoff and restores
+them from `bsd_watchability_snapshots` using fixture ID and scheduled time.
+Without a saved score a historical calculation is only an estimate.
 
 FootballDatabase polling remains disabled by default (`FOOTBALL_DATABASE_ENABLED=false`);
 while disabled, configured `merged`/`footballdatabase` defaults resolve to the active club

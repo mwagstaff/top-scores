@@ -31,6 +31,7 @@ struct TeamRatingLookup: Sendable {
         let rating: Double
     }
 
+    private let byId: [String: TeamRatingResolution]
     private let exactByKey: [String: Double]
     private let candidates: [Candidate]
     private let candidateIndexesByTrigram: [String: [Int]]
@@ -42,6 +43,7 @@ struct TeamRatingLookup: Sendable {
         "fc", "cf", "sc", "afc", "ac", "sv", "fk", "bk", "bc", "ks", "nk", "club", "de", "the", "and"
     ]
     nonisolated init(entries: [TeamRankingEntry], defaultPoints: Double = TeamRankingSettings.defaultDefaultElo) {
+        var indexed: [String: TeamRatingResolution] = [:]
         var exact: [String: Double] = [:]
         var candidateList: [Candidate] = []
         var candidateKeys: Set<String> = []
@@ -49,6 +51,9 @@ struct TeamRatingLookup: Sendable {
 
         for entry in entries {
             if Task.isCancelled { break }
+            if let id = entry.bsdId {
+                indexed[id] = TeamRatingResolution(rating: entry.points ?? defaultPoints, usedDefault: entry.points == nil)
+            }
             guard let points = entry.points, points.isFinite else { continue }
             var names = [entry.name]
             names.append(contentsOf: entry.aliases)
@@ -76,6 +81,7 @@ struct TeamRatingLookup: Sendable {
         }
 
         self.defaultPoints = defaultPoints
+        byId = indexed
         exactByKey = exact
         candidates = candidateList
         var trigramIndex: [String: [Int]] = [:]
@@ -169,7 +175,8 @@ struct TeamRatingLookup: Sendable {
         resolveRating(for: teamName).rating
     }
 
-    nonisolated func resolveRating(for teamName: String) -> TeamRatingResolution {
+    nonisolated func resolveRating(for teamName: String, id: String? = nil) -> TeamRatingResolution {
+        if let id, let rating = byId[id] { return rating }
         guard !Task.isCancelled else {
             return TeamRatingResolution(rating: defaultPoints, usedDefault: true)
         }
@@ -617,7 +624,7 @@ actor TeamRankingsCatalog {
 
             let key = normalizedKey(trimmedName)
             guard !key.isEmpty else { continue }
-            guard seen.insert(key).inserted else { continue }
+            guard seen.insert(entry.bsdId.map { "bsd:" + $0 } ?? key).inserted else { continue }
 
             var aliasSet = Set<String>()
             let aliases = entry.aliases
@@ -628,7 +635,8 @@ actor TeamRankingsCatalog {
                 TeamRankingEntry(
                     name: trimmedName,
                     points: entry.points,
-                    aliases: aliases
+                    aliases: aliases,
+                    bsdId: entry.bsdId
                 )
             )
         }

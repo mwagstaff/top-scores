@@ -4,14 +4,13 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { bsdEventToCanonicalMatch } = require("./bsd_adapter");
 const { bsdTeamLogoAsset } = require("./bsd_team_logo_assets");
-const { buildOptaIndex, findOptaMatch } = require("./opta_matching");
-const { OPTA_SOURCE } = require("./fetch_opta_rankings");
+const { ratingIndex } = require("./bsd_ratings");
 const { calculateWatchability } = require("./watchability");
 
-// Both clubs exist in BSD and Opta. Shared aliases must not merge them.
-const realBetis = { Source: OPTA_SOURCE, Club: "Real Betis", OptaId: "ah8dala7suqqkj04n2l8xz4zd", OptaAliases: ["Betis"], Elo: 1785.61 };
-const regionalBetis = { Source: OPTA_SOURCE, Club: "Betis CF", OptaId: "98ao4ndujvbj3upqimcgpy7ai", OptaAliases: ["Betis"], Elo: 1007.28 };
-const index = buildOptaIndex([realBetis, regionalBetis]);
+const lookup = ratingIndex([
+  { Name: "Real Betis", BsdId: "56", Elo: 1785.61 },
+  { Name: "Betis CF", BsdId: "1527", Elo: 1007.28 },
+]);
 
 function fixture(awayID, awayName) {
   return bsdEventToCanonicalMatch({
@@ -25,12 +24,12 @@ test("Dortmund's BSD opponent resolves to Real Betis and retains its crest and f
   const match = fixture(56, "Real Betis");
   assert.equal(match.away_team, "Real Betis");
   assert.equal(match.away_team_id, "56");
-  const opponent = findOptaMatch(match.away_team, index);
-  assert.equal(opponent.team.OptaId, realBetis.OptaId);
+  const opponent = lookup(match.away_team, match.away_team_id);
+  assert.equal(opponent.BsdId, "56");
   assert.equal(bsdTeamLogoAsset(match.away_team_id), "Betis");
   const rating = calculateWatchability({
     competitionName: match.league, competitionWeight: 90,
-    homeElo: 1854.76, awayElo: opponent.team.Elo,
+    homeElo: 1854.76, awayElo: opponent.Elo,
   });
   assert.equal(rating.stars, 4);
   assert.ok(rating.components.find(c => c.key === "competitive_balance").score > 80);
@@ -39,7 +38,7 @@ test("Dortmund's BSD opponent resolves to Real Betis and retains its crest and f
 test("the separate regional Betis club retains its own BSD identity, strength and crest", () => {
   const match = fixture(1527, "Betis C.F.");
   assert.equal(match.away_team, "Betis C.F.");
-  assert.equal(findOptaMatch(match.away_team, index).team.OptaId, regionalBetis.OptaId);
+  assert.equal(lookup(match.away_team, match.away_team_id).BsdId, "1527");
   assert.equal(bsdTeamLogoAsset(match.away_team_id), "Betis C.F.");
-  assert.equal(findOptaMatch("Betis", index).accepted, false);
+  assert.equal(lookup("Betis"), null);
 });

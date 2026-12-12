@@ -51,10 +51,24 @@ No API or BSD worker restart is needed.
 
 ## Elo import alerts
 
-Club Elo and National Elo imports use `api/elo_import_job.js`, independently of
+For BSD, the newest globally ranked row determines the snapshot time.
+Ranked rows within one second of it must agree on the publication date and
+rank order. Older ranked rows may carry the same or previous publication date.
+Both the age and spread of ranked timestamps must stay within 24 hours.
+The scraper logs carried clubs (count and up to five examples), keeps their
+ratings and raw BSD ranks, and assigns consecutive display ranks by rating.
+Only current BSD ranks break ties or participate in the rank consistency check.
+If a carried rating expires, check its team ID and timestamp against BSD before retrying.
+Older unranked rows with null global fields are logged with a count and up to
+five examples. They retain their original dates and cannot supply a global score.
+On failure check the team ID and field in the scraper log. The last successful
+snapshot stays available. Verify the next successful import and alert resolution
+against the active Alertmanager.
+
+BSD club ratings and National Elo imports use `api/elo_import_job.js`, independently of
 Prometheus scraping. The complete import is attempted four times, with waits of
 5, 10 and 20 seconds plus up to one second of jitter. This includes HTTP errors,
-timeouts, invalid content and stale Club Elo publication dates. National Elo's
+timeouts, invalid content and stale BSD rating timestamps. National Elo's
 inner HTTP retry count is one in the scheduled job to avoid multiplying retries;
 its standalone CLI retains its existing request retry settings. Overlapping
 runs of the same import are skipped while the retry sequence is active.
@@ -76,7 +90,7 @@ other destination or re-running the import.
 
 Existing Alertmanager routes control notification grouping, silencing, resolved
 notifications and four-hour repeats. Failed-job alerts have a 24-hour expiry;
-the normal 12-hour import renews an ongoing failure. If the scraper itself stops,
+the two-hour BSD club import or regular national import renews an ongoing failure. If the scraper itself stops,
 this alert will eventually expire; process/target monitoring must cover that case.
 Deploy the new module with `server.js` and restart the scraper through the normal
 deployment process. No new Prometheus rules or Alertmanager credentials are needed.
@@ -84,7 +98,7 @@ deployment process. No new Prometheus rules or Alertmanager credentials are need
 Validation:
 
 ```sh
-node --test api/elo_import_job.test.js api/fetch_club_elo_rankings.test.js
+node --test api/elo_import_job.test.js api/bsd_ratings.test.js
 ```
 
 The delivery tests mock Alertmanager, check the default destination for failure

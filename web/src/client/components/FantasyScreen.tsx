@@ -361,7 +361,7 @@ export function PitchCard({player, onClick, label, className, role, warning, det
     <span className="fpl-player-events">{events}</span>{footer}
   </button>;
 }
-function PlayerPortrait({ player }: { player: PortraitPlayer }) {
+export function PlayerPortrait({ player }: { player: PortraitPlayer }) {
   const [source, setSource] = useState(0);
   const candidates = playerImageCandidates(player);
   return source < candidates.length ? <img src={candidates[source]} width="110" height="140" alt="" loading="lazy" onError={() => setSource(value => value + 1)} /> : <span className="fpl-portrait-fallback" aria-label="Portrait unavailable">{player.web_name.slice(0, 2).toUpperCase()}</span>;
@@ -527,8 +527,21 @@ function Leagues({ data, profile, selected, preferences, persist, select, select
     {result.data && <><div className="fpl-table-scroll"><table className="fpl-table"><thead><tr><th>Rank</th><th>Change</th><th>Team / manager</th><th>GW</th><th>Overall</th></tr></thead><tbody>{result.data.standings.results.map(row => <tr key={row.entry} onClick={() => selectManager(row.entry)} className={row.entry === preferences.manager ? 'is-you' : ''}><td>{row.rank.toLocaleString()}</td><td>{row.last_rank ? row.last_rank - row.rank > 0 ? `↑ ${row.last_rank - row.rank}` : row.last_rank - row.rank < 0 ? `↓ ${row.rank - row.last_rank}` : '—' : 'New'}</td><th><button className="fpl-league-team"><ManagerBadge profile={{ id: row.entry, club_badge_src: row.club_badge_src || undefined, player_first_name: row.player_name.split(/\s+/)[0], player_last_name: row.player_name.split(/\s+/).slice(1).join(' ') }} /><span>{row.entry_name}{row.entry === preferences.manager ? ' · You' : ''}<small>{row.player_name}</small></span></button></th><td>{row.event_total}</td><td>{row.total.toLocaleString()}</td></tr>)}</tbody></table></div><div className="fpl-pagination"><button disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Previous</button><span>Page {page}</span><button disabled={!result.data.standings.has_next} onClick={() => setPage(p => p + 1)}>Next</button></div></>}
   </section></div>;
 }
-export function PlayerPanel({ id, ownSquad, rivals, picksComplete, onClose }: {
-  id: number; ownSquad?: Squad; rivals: Squad[]; picksComplete: boolean; onClose: () => void;
+export function ScoutPlayerPanel({ manager, rivalIDs, event, ...props }: {
+  manager?: number | null; rivalIDs: number[]; event?: number;
+  id: number; onClose: () => void; children: ReactNode;
+}) {
+  const ids = [...new Set(rivalIDs.filter(id => id !== manager))];
+  const first = manager || ids[0];
+  const firstSquad = useResource<Squad>(first ? `/api/fpl/entry/${first}${event ? "?event=" + event : ""}` : null, 30_000).data;
+  const otherSquads = useRivalSquads(ids.filter(id => id !== first), event ?? firstSquad?.event.id);
+  const rivals = ids.flatMap(id => (id === first ? firstSquad : otherSquads[id]) ?? []);
+  return <PlayerPanel {...props} ownSquad={manager ? firstSquad : undefined} rivals={rivals}
+    picksComplete={(!manager || !!firstSquad) && rivals.length === ids.length} />;
+}
+
+export function PlayerPanel({ id, ownSquad, rivals, picksComplete, onClose, children }: {
+  id: number; ownSquad?: Squad; rivals: Squad[]; picksComplete: boolean; onClose: () => void; children?: ReactNode;
 }) {
   const pickedPlayer = (team: Squad) => team.players.some(player => player.id === id);
   const owners = sortSquads(rivals.filter(pickedPlayer));
@@ -569,5 +582,6 @@ export function PlayerPanel({ id, ownSquad, rivals, picksComplete, onClose }: {
       {tab === 'stats' && <><div className="fpl-player-metrics">{metrics.map(([label, fn]) => <Metric key={label} label={label} value={fn(p)} />)}</div><p className="fpl-muted">ICT combines influence, creativity and threat. Expected points are forecasts, not earned points.</p></>}
       {tab === 'comparison' && <><h3>Compare replacements</h3><p className="fpl-muted">Ranked by the same Top Scores recommendations used in the app. Select up to three players to compare.</p><div className="fpl-view-switch"><button aria-pressed={category === 'similar_value'} onClick={() => setCategory('similar_value')}>Similar value</button><button aria-pressed={category === 'budget'} onClick={() => setCategory('budget')}>Budget</button></div>{recommendations.loading && <p role="status">Finding replacements…</p>}{recommendations.error && <p role="alert">{recommendations.error} <button onClick={recommendations.retry}>Retry</button></p>}{recommendations.data?.stale && <p className="fpl-muted">Showing cached recommendations while they refresh.</p>}{recommendations.data && !alternatives.length && <p>No recommendations in this category.</p>}<div className="fpl-comparison-picks">{alternatives.map(candidate => <label key={candidate.id}><input type="checkbox" checked={comparison.includes(candidate.id)} disabled={comparison.length >= 3 && !comparison.includes(candidate.id)} onChange={e => setComparison(ids => e.target.checked ? [...ids, candidate.id] : ids.filter(value => value !== candidate.id))} />{candidate.web_name} <small>{money(candidate.now_cost)}</small></label>)}</div><div className="fpl-table-scroll"><table className="fpl-table"><thead><tr><th>Metric</th>{[p, ...data.alternatives.filter(candidate => comparison.includes(candidate.id))].map(candidate => <th key={candidate.id}>{candidate.web_name}</th>)}</tr></thead><tbody>{metrics.map(([label, fn]) => <tr key={label}><th>{label}</th>{[p, ...data.alternatives.filter(candidate => comparison.includes(candidate.id))].map(candidate => <td key={candidate.id}>{fn(candidate)}</td>)}</tr>)}</tbody></table></div></>}
     </>}
+    {children}
   </div></dialog>;
 }

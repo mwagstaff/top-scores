@@ -79,8 +79,8 @@ struct AboutView: View {
                         Link(destination: URL(string: "https://www.bbc.co.uk/sport/football")!) {
                             Label("BBC Sport", systemImage: "tv")
                         }
-                        Link(destination: URL(string: "http://clubelo.com")!) {
-                            Label("ClubElo", systemImage: "chart.bar.xaxis")
+                        Link(destination: URL(string: "https://sports.bzzoiro.com/docs/football/ratings/")!) {
+                            Label("BSD club ratings", systemImage: "chart.bar.xaxis")
                         }
                         Link(destination: URL(string: "https://www.eloratings.net")!) {
                             Label("World Football Elo Ratings", systemImage: "chart.bar.xaxis")

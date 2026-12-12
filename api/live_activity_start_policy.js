@@ -2,6 +2,19 @@
 // A missing update-token callback is not evidence that a start failed.
 const UNCONFIRMED_START_WINDOW_MS = 12 * 60 * 60 * 1000;
 
+// Both start paths run in the single monitor runtime. Reserve synchronously
+// before crossing the APNs/HTTP boundary, while Redis still shows no activity.
+const starts = new Map();
+function reserveActivityStart(device, owner) {
+  const previous = starts.get(device);
+  if (previous && !(owner === "foreground" && previous.owner === owner)) return false;
+  if (previous) clearTimeout(previous.timer);
+  const timer = setTimeout(() => starts.delete(device), 30000);
+  timer.unref();
+  starts.set(device, { owner, timer });
+  return true;
+}
+
 function unconfirmedRenewalIsBlocking(state = {}, nowMs = Date.now()) {
   const acceptedAt = Date.parse(state.renewalAcceptedAt || "");
   return Boolean(state.renewalForActivityId) && Number.isFinite(acceptedAt) &&
@@ -30,4 +43,4 @@ function latestPushToStartBudget(states) {
   }, { pushToStartAttempts: 0, pushToStartAttemptsUpdatedAt: null });
 }
 
-module.exports = { UNCONFIRMED_START_WINDOW_MS, unconfirmedRenewalIsBlocking, pushToStartAttemptsForDay, latestPushToStartBudget };
+module.exports = { reserveActivityStart, UNCONFIRMED_START_WINDOW_MS, unconfirmedRenewalIsBlocking, pushToStartAttemptsForDay, latestPushToStartBudget };

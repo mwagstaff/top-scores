@@ -269,6 +269,7 @@ export interface LeagueTablesPayload {
 }
 
 export interface TeamRankingEntry {
+  bsdId?: string;
   name: string;
   points: number | null;
   aliases: string[];

@@ -26,6 +26,53 @@ Important fields:
 - `liveActivityDispatchDebug.recentPushes`
 - `liveActivityDispatchDebug.recentDecisions`
 
+### Missing card after an eight-hour renewal
+
+Check recent decisions for `unconfirmed_renewal_wait`. Apple accepted a
+replacement start, but the server has no confirmed replacement token. The
+decision includes the acceptance time, elapsed seconds and 12-hour limit.
+
+A later phone report naming the original activity and explicitly reporting
+zero active activities releases this hold. The monitor can then start once,
+subject to normal scheduling and dismissal rules. Expiry alone, an unknown
+count or a different activity ID leaves duplicate protection in place.
+
+Verify recovery with a successful start, a new activity ID and update token,
+then a successful update. Confirm visibility separately on the Lock Screen.
+
+### Recover a visible activity with no update token
+
+If the monitor records `activity_token_wait`, compare the last dispatch with the
+Lock Screen. A push-to-start token cannot update a card that already exists.
+
+Open Top Scores with the card still visible. After two minutes without an update
+token, foreground reconciliation requests replacement only when the phone
+reports the same single activity ID. The monitor reserves starts per device for
+30 seconds to keep a simultaneous remote start from racing the phone. The longer
+duplicate suppression window still applies to unattended remote starts.
+
+The updated app also refreshes stale content during eligible iOS background
+refreshes. iOS controls their timing. Verify recovery by checking for a saved
+activity token, a subsequent successful update push, and fresh scores on the
+phone. A successful start push alone cannot confirm recovery.
+
+### Trace registration on Sky
+
+Filter the API log for `Live Activity registration` and the device prefix.
+The app reports `waiting_for_token`, `observer_restarted`, `token_available`,
+`registered` and `registration_failed` as applicable. Reports are asynchronous
+and may arrive out of order. Confirm acceptance with the server's
+`activity-token saved` entry for the same activity ID. The registration
+diagnostics endpoint accepts only predefined stages and optional activity UUIDs.
+Redis stores them in the bounded Live Activity history as `client_registration`.
+
+While active, the app checks registration after 5 seconds, again 15 seconds
+later and then every 30 seconds. It renews a missing token observation and
+uploads a newly available token. A failed foreground refresh gets one retry
+with the latest activity IDs. Look for `refresh_timeout`, `refresh_retry` and
+`refresh_failed`. A normal end removes the current token, so check the history
+before interpreting an empty token after the evening cutoff.
+
 ### Force one device
 
 ```bash
