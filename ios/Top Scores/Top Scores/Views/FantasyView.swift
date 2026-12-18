@@ -159,7 +159,7 @@ struct FantasyView: View {
                             .frame(maxWidth: .infinity)
                             .overlay(alignment: .trailing) {
                                 NavigationLink {
-                                    FantasyScoutView(base: preferences.apiBaseURL, manager: Int(managerEntryID), store: scoutStore)
+                                    FantasyScoutView(base: preferences.apiBaseURL, manager: Int(managerEntryID), store: scoutStore, rivals: rivalManagers)
                                         .id(managerEntryID)
                                         .toolbar(.visible, for: .navigationBar)
                                 } label: {
@@ -950,9 +950,6 @@ struct FantasyView: View {
                 fitsViewport: true
             )
             .environment(\.showsUpcomingOpposition, data.scorePhase == .expected)
-            if let chip = data.activeBadgeChip {
-                FantasyChipBadgeImage(chip: chip, width: 92)
-            }
             benchSection(data, playerSelectionEnabled: true, detailMode: fantasyPitchDetailMode)
                 .environment(\.showsUpcomingOpposition, data.scorePhase == .expected)
             eventLegendSection(data)
@@ -3040,11 +3037,6 @@ struct FantasyView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                if let chip = displayData.activeBadgeChip {
-                    FantasyChipBadgeImage(chip: chip, width: 92)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                }
-
                 pitchSection(
                     displayData,
                     playerSelectionEnabled: true,
@@ -3117,7 +3109,7 @@ struct FantasyView: View {
     ) -> some View {
         let available = pitchViewport - pitchTop - 8
         let layout = FantasyPitchSizing(available: fitsViewport && pitchViewport > 0 ? available : 600,
-                                       labelHeight: playerLabelHeight)
+                                       labelHeight: playerLabelHeight, hasChipBadge: data.activeBadgeChip != nil)
         let portraitHeight = layout.portraitHeight
         let pitchStatuses = pitchStatuses(in: data)
         let pointsMetricTitle: String
@@ -3203,7 +3195,8 @@ struct FantasyView: View {
                         pitchStatuses: pitchStatuses,
                         hasTripleCaptainActive: data.hasTripleCaptainActive,
                         contributions: data.benchContributions,
-                        showsPoints: showsPoints, portraitHeight: portraitHeight
+                        showsPoints: showsPoints, portraitHeight: portraitHeight,
+                        trailingBadgeSpace: data.activeBadgeChip == nil ? 0 : layout.chipWidth + 8
                     )
                 }
                 .padding(.horizontal, 6)
@@ -3271,9 +3264,11 @@ struct FantasyView: View {
                         .padding(.bottom, 10)
                         .padding(.leading, 10)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    if data.hasActiveFixtures {
-                        FantasyPitchLivePill().padding(12)
-                    }
+                }
+                if let chip = data.activeBadgeChip {
+                    FantasyPitchChipButton(chip: chip, width: layout.chipWidth)
+                        .padding(.trailing, 8)
+                        .padding(.bottom, 3)
                 }
             }
             .environment(\.fantasyPortraitHeight, portraitHeight)
@@ -3290,8 +3285,6 @@ struct FantasyView: View {
             if layout.compact {
                 HStack {
                     FantasyPitchDetailToggleButton(mode: detailMode).frame(minHeight: 44)
-                    Spacer()
-                    if data.hasActiveFixtures { FantasyPitchLivePill() }
                 }
             }
         }
@@ -3390,7 +3383,8 @@ struct FantasyView: View {
         hasTripleCaptainActive: Bool,
         contributions: [FantasyBenchContribution],
         showsPoints: Bool = true,
-        portraitHeight: CGFloat = 78
+        portraitHeight: CGFloat = 78,
+        trailingBadgeSpace: CGFloat = 0
     ) -> some View {
         GeometryReader { proxy in
             let count = max(players.count, 1)
@@ -3398,7 +3392,8 @@ struct FantasyView: View {
                 for: players.count,
                 availableWidth: proxy.size.width
             )
-            let availableWidth = proxy.size.width - (CGFloat(count - 1) * spacing)
+            let gaps = CGFloat(count - 1) * spacing
+            let availableWidth = proxy.size.width - trailingBadgeSpace - gaps
             let cardWidth = FantasyPitchLayout.playerCardWidth(
                 for: count,
                 availableWidth: availableWidth
@@ -3421,6 +3416,7 @@ struct FantasyView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.trailing, max(0, 2 * trailingBadgeSpace + CGFloat(count) * cardWidth + gaps - proxy.size.width))
         }
         .frame(height: portraitHeight + (showsPoints ? 2 : 1) * playerLabelHeight)
     }
@@ -5186,10 +5182,12 @@ enum FantasyPitchPlayerDetailMode {
 struct FantasyPitchSizing {
     let available: CGFloat
     let labelHeight: CGFloat
+    var hasChipBadge = false
     var compact: Bool { available < 460 }
     var spacing: CGFloat { compact ? 4 : 8 }
     var top: CGFloat { compact ? 6 : 14 }
-    var bottom: CGFloat { compact ? 6 : 50 }
+    var chipWidth: CGFloat { compact ? 76 : 96 }
+    var bottom: CGFloat { compact ? (hasChipBadge ? 20 : 6) : 50 }
     private var padding: CGFloat { top + bottom + 3 * spacing }
     // Keep both labels legible at accessibility sizes, allowing vertical scrolling.
     var portraitHeight: CGFloat { min(78, max(32, floor((available - padding) / 4 - 2 * labelHeight))) }
@@ -5272,19 +5270,6 @@ private struct FantasyPitchDetailToggleButton: View {
             .shadow(color: Color.black.opacity(0.22), radius: 5, x: 0, y: 2)
         }
         .accessibilityLabel(mode.accessibilityLabel)
-    }
-}
-
-private struct FantasyPitchLivePill: View {
-    var body: some View {
-        Text("LIVE")
-            .font(.caption.weight(.bold))
-            .foregroundStyle(Color.mint)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color(red: 0.02, green: 0.16, blue: 0.10), in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.mint.opacity(0.6), lineWidth: 1))
-            .accessibilityLabel("Live Fantasy matches")
     }
 }
 
@@ -6516,6 +6501,46 @@ private struct FantasyRivalToastView: View {
             .background(Color.black.opacity(0.84), in: Capsule())
             .shadow(color: .black.opacity(0.24), radius: 8, x: 0, y: 4)
             .accessibilityAddTraits(.isStaticText)
+    }
+}
+
+private struct FantasyPitchChipButton: View {
+    let chip: FantasyChip
+    let width: CGFloat
+    @State private var showsDetails = false
+
+    var body: some View {
+        Button {
+            showsDetails = true
+        } label: {
+            FantasyChipBadgeImage(chip: chip, width: width)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("About \(chip.displayName)")
+        .sheet(isPresented: $showsDetails) {
+            NavigationStack {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        if let asset = chip.badgeAssetName {
+                            Image(asset).resizable().scaledToFit().frame(maxWidth: 360)
+                                .accessibilityHidden(true)
+                        }
+                        Text(chip.badgeExplanation)
+                            .font(.body)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity)
+                }
+                .navigationTitle(chip.displayName)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { showsDetails = false }
+                    }
+                }
+            }
+        }
     }
 }
 

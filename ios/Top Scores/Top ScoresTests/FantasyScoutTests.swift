@@ -6,6 +6,12 @@ import XCTest
 @testable import Top_Scores
 
 struct FantasyScoutTests {
+  @MainActor @Test func sharedMidfieldersKeepTheirPitchSlots() {
+    // Groß, Rudoni, Wirtz and Barnes stay put when Dango enters for Fernandes.
+    #expect(alignScoutRow([6, 1, 2, 3, 5], previous: [1, 2, 3, 4, 5]) == [1, 2, 3, 6, 5])
+    #expect(alignScoutRow([8, 3, 1], previous: [1, 2, 3, 4, 5]) == [1, 3, 8])
+  }
+
   @Test func lockedPitchUsesOnlyMatchingDeadlineAndKeepsBenchOrder() throws {
     let team = ScoutPitchSelection(gw: 14, deadline: "2026-12-05T11:00:00.000Z",
                                    ids: Array(1...15), captain: 9, vice: 4, cost: 998)
@@ -247,7 +253,7 @@ final class ScoutRenderingTests: XCTestCase {
       XCTAssertNil(store.preview)
       store.accept(advice,for:store.adviceInput)
       XCTAssertEqual(store.preview?.pick.moves?.first?.incoming,4)
-      store.selection = "With recommendations"
+      store.selection = "Recommended changes"
       let view = ScoutBoard(store: store, data: data, archived: false, section: section)
         .padding(16).frame(width: width)
         .environment(\.horizontalSizeClass, width > 800 ? .regular : .compact).background(Color.black)

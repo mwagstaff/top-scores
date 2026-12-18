@@ -80,7 +80,9 @@ export async function loadDay(
       page: String(page),
       sort: "asc",
     });
-    if (epl === "top") {
+    if (typeof epl === "string" && epl.startsWith("view_option=")) {
+      query.set("view_option", epl.slice(12));
+    } else if (epl === "top") {
       query.set("view_option", "preset:top-teams");
     } else if (epl === "epl") {
       query.set("epl_only", "true");

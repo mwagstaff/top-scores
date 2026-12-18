@@ -648,3 +648,30 @@
 @media (prefers-reduced-motion: reduce) {
   .sc-calculation > span { animation: none; }
 }
+
+.sc button.sc-player.sc-changed {
+  outline: 2px solid #ffe3a1;
+  outline-offset: 1px;
+  box-shadow: 0 0 10px #ffd47b58;
+  animation: scout-reveal 620ms ease-out;
+}
+.sc-change-badge {
+  background: linear-gradient(115deg, #fff0c6, #edc077);
+  color: #30200c;
+  border-radius: 4px;
+  padding: 1px 3px;
+  font: 700 clamp(8px, 1vw, 11px)/1.45 system-ui;
+}
+@keyframes scout-reveal {
+  from { box-shadow: 0 0 0 4px #ffe9bbaa, 0 0 22px #ffcd7b99; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sc button.sc-player.sc-changed { animation: none; }
+}
+.sc-rival-form, .sc-rival-form label, .sc-rival-result {
+  display: grid;
+  gap: 8px;
+}
+.sc-rival-form { gap: 14px; }
+.sc-rival-result { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
+.sc-rival-result :is(h3, p) { margin: 0; }

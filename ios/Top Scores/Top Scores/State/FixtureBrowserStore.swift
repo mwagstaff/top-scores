@@ -568,6 +568,7 @@ nonisolated enum FixtureBrowseSelectionResolver {
                     match,
                     optionIDs: additionalOptionIDs,
                     competitionLookup: lookup,
+                    sourceIDsBySelector: topTeamsMatcher.sourceIDsBySelector,
                     premierLeagueTeamMatcher: premierLeagueTeamMatcher
                 ))
             }
@@ -582,6 +583,7 @@ nonisolated enum FixtureBrowseSelectionResolver {
                     match,
                     optionIDs: fixtureViewOptionIDs,
                     competitionLookup: lookup,
+                    sourceIDsBySelector: topTeamsMatcher.sourceIDsBySelector,
                     premierLeagueTeamMatcher: premierLeagueTeamMatcher
                 )
             }
@@ -669,6 +671,7 @@ nonisolated enum FixtureBrowseSelectionResolver {
         _ match: Match,
         optionIDs: Set<String>,
         competitionLookup: [String: String],
+        sourceIDsBySelector: [String: Set<String>],
         premierLeagueTeamMatcher: PremierLeagueTeamMatcher
     ) -> Bool {
         let competitionID = competitionLookup[normalizedKey(match.league)]
@@ -683,6 +686,7 @@ nonisolated enum FixtureBrowseSelectionResolver {
                 matchesNonRuleFixtureViewOption(
                     match,
                     optionID: $0,
+                    sourceIDsBySelector: sourceIDsBySelector,
                     competitionID: competitionID
                 )
             }
@@ -700,6 +704,7 @@ nonisolated enum FixtureBrowseSelectionResolver {
             return matchesNonRuleFixtureViewOption(
                 match,
                 optionID: optionID,
+                sourceIDsBySelector: sourceIDsBySelector,
                 competitionID: competitionID
             )
         }
@@ -722,16 +727,24 @@ nonisolated enum FixtureBrowseSelectionResolver {
     private static func matchesNonRuleFixtureViewOption(
         _ match: Match,
         optionID: String,
+        sourceIDsBySelector: [String: Set<String>],
         competitionID: String?
     ) -> Bool {
         if optionID == FixtureViewOptionID.all { return true }
         if let selectedCompetitionID = FixtureViewOptionID.competitionStableID(from: optionID) {
             return competitionID == selectedCompetitionID
         }
+        func sideMatches(home: Bool, selector: String) -> Bool {
+            if let id = home ? match.homeTeamId : match.awayTeamId, !id.isEmpty,
+               let ids = sourceIDsBySelector[selector], !ids.isEmpty {
+                return ids.contains(id)
+            }
+            return fixtureTeamMatches(home ? match.homeTeam : match.awayTeam, teamID: selector)
+        }
         if optionID.hasPrefix("team:") {
             let teamID = String(optionID.dropFirst("team:".count))
-            return fixtureTeamMatches(match.homeTeam, teamID: teamID) ||
-                fixtureTeamMatches(match.awayTeam, teamID: teamID)
+            return sideMatches(home: true, selector: teamID) ||
+                sideMatches(home: false, selector: teamID)
         }
         if optionID.hasPrefix("rivalry:") {
             let rivalryID = String(optionID.dropFirst("rivalry:".count))
@@ -739,11 +752,11 @@ nonisolated enum FixtureBrowseSelectionResolver {
                 return false
             }
             return (
-                fixtureTeamMatches(match.homeTeam, teamID: firstTeamID) &&
-                fixtureTeamMatches(match.awayTeam, teamID: secondTeamID)
+                sideMatches(home: true, selector: firstTeamID) &&
+                sideMatches(home: false, selector: secondTeamID)
             ) || (
-                fixtureTeamMatches(match.homeTeam, teamID: secondTeamID) &&
-                fixtureTeamMatches(match.awayTeam, teamID: firstTeamID)
+                sideMatches(home: true, selector: secondTeamID) &&
+                sideMatches(home: false, selector: firstTeamID)
             )
         }
         return false

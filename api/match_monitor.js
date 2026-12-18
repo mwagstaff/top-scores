@@ -291,16 +291,17 @@ function refreshLiveActivityTeamShortNameLookup(datasetRecord = null) {
 
 function resolveLiveActivityTeamShortName(shortNameValue, fullNameValue) {
   const fullName = String(fullNameValue || "").trim();
+  const key = normalizeLiveActivityTeamShortNameKey(fullName);
+  const configuredName = normalizeTeamDisplayShortName(
+    STATIC_LIVE_ACTIVITY_TEAM_SHORT_NAME_LOOKUP.get(key), fullName, { configured: true }
+  );
+  if (configuredName) return configuredName;
   const explicitShortName = normalizeTeamDisplayShortName(shortNameValue, fullName);
   if (explicitShortName) {
     return explicitShortName;
   }
-  if (!fullName) return null;
-  const key = normalizeLiveActivityTeamShortNameKey(fullName);
   if (!key) return null;
-  const resolved =
-    liveActivityTeamShortNameLookup.get(key) ||
-    STATIC_LIVE_ACTIVITY_TEAM_SHORT_NAME_LOOKUP.get(key);
+  const resolved = liveActivityTeamShortNameLookup.get(key);
   const displayAliasResolved = LIVE_ACTIVITY_TEAM_DISPLAY_ALIAS_LOOKUP.get(key);
   const aliasResolved = LIVE_ACTIVITY_TEAM_ALIAS_LOOKUP.get(key);
   for (const candidate of [resolved, displayAliasResolved, aliasResolved]) {
@@ -316,9 +317,8 @@ function liveActivityTeamTokenCount(value) {
   return key.split(" ").filter(Boolean).length;
 }
 
-function resolveLiveActivityDisplayTeamName({ explicitShortName, fullName, logoKey }) {
-  const trimmedShortName = normalizeTeamDisplayShortName(explicitShortName, fullName);
-  if (trimmedShortName) return trimmedShortName;
+function resolveLiveActivityDisplayTeamName({ resolvedShortName, fullName, logoKey }) {
+  if (resolvedShortName) return resolvedShortName;
 
   const trimmedFullName = String(fullName || "").trim();
   const trimmedLogoKey = normalizeTeamDisplayShortName(logoKey, trimmedFullName);
@@ -5967,12 +5967,12 @@ function buildLiveActivityContentState(
         time: kickoff.time,
         league: String(match.league || ""),
         homeTeam: resolveLiveActivityDisplayTeamName({
-          explicitShortName: homeShortName,
+          resolvedShortName: homeShortName,
           fullName: fullHomeTeam,
           logoKey: homeLogoKey,
         }) || fullHomeTeam,
         awayTeam: resolveLiveActivityDisplayTeamName({
-          explicitShortName: awayShortName,
+          resolvedShortName: awayShortName,
           fullName: fullAwayTeam,
           logoKey: awayLogoKey,
         }) || fullAwayTeam,

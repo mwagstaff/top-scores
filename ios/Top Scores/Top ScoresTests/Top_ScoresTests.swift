@@ -2369,6 +2369,8 @@ struct Top_ScoresTests {
 
     @Test func fixtureBrowserSelection_topTeamsUsesCachedServerDefinition() {
         let competitions = [
+            CompetitionCatalogEntry(id: "uefa-conference-league", name: "UEFA Conference League",
+                                    aliases: [], weight: 85, region: "europe", logoURL: nil),
             CompetitionCatalogEntry(
                 id: "premier-league",
                 name: "Premier League",
@@ -2428,11 +2430,16 @@ struct Top_ScoresTests {
             clubEloThreshold: 1750,
             premierLeagueCompetitionID: "premier-league",
             championsLeagueCompetitionID: "uefa-champions-league",
-            otherUEFACompetitionIDs: ["uefa-europa-league"],
+            otherUEFACompetitionIDs: ["uefa-europa-league", "uefa-conference-league"],
             qualifyingRoundPatterns: ["qualifying", "playoff", "play-off"],
             displaySections: [],
             unconditionalTeams: [team("Republic of Ireland", ["Ireland"])],
             conditionalUEFATeams: [
+                TopTeamsPresetTeam(id: "inter", name: "Inter Milan", aliases: ["Inter"],
+                                   sourceTeamIDs: ["77"], elo: 1979, countryCode: "ITALY"),
+                TopTeamsPresetTeam(id: "hearts", name: "Hearts", aliases: [], sourceTeamIDs: ["231"], elo: 1579, countryCode: "SCO"),
+                TopTeamsPresetTeam(id: "watford", name: "Watford", aliases: [], sourceTeamIDs: ["202"], elo: nil, countryCode: "ENG"),
+                TopTeamsPresetTeam(id: "norwich-city", name: "Norwich City", aliases: ["Norwich"], sourceTeamIDs: ["209"], elo: nil, countryCode: "ENG"),
                 team("Celtic", ["Celtic FC"]),
                 team("Juventus", ["Juventus FC"]),
             ],
@@ -2440,7 +2447,37 @@ struct Top_ScoresTests {
             updatedAt: nil,
             sources: nil
         )
-        let matcher = TopTeamsPresetMatcher(definition: definition)
+        let matcher = TopTeamsPresetMatcher(definition: definition.sanitized())
+        let roster = PremierLeagueTeamMatcher(teams: [
+            TeamCatalogEntry(id: "newcastle-united", name: "Newcastle United", aliases: ["Newcastle"],
+                             competitionIDs: ["premier-league"], competitionNames: ["Premier League"], sourceTeamIDs: ["4"]),
+        ])
+        func fixture(_ name: String, _ id: String?) -> Match {
+            Match(date: "2026-12-17", time: "20:00", homeTeam: name, awayTeam: "AGF",
+                  homeTeamId: id, awayTeamId: "2372", league: "UEFA Conference League", tvChannels: [])
+        }
+        let conference = "uefa-conference-league"
+        #expect(!matcher.matches(fixture("Inter", "398"), competitionID: conference))
+        #expect(matcher.matches(fixture("Different display name", "77"), competitionID: conference))
+        #expect(matcher.matches(fixture("Inter", nil), competitionID: conference))
+        #expect(matcher.matches(fixture("Celtic FC", "123"), competitionID: conference))
+        #expect(!roster.matches(fixture("Newcastle", "3097")))
+        #expect(roster.matches(fixture("Newcastle", nil)))
+        #expect(roster.matches(fixture("Different display name", "4")))
+        func domestic(_ name: String, _ id: String) -> Match {
+            Match(date: "2026-12-17", time: "20:00", homeTeam: name, awayTeam: "Opponent",
+                  homeTeamId: id, league: "Championship", tvChannels: [])
+        }
+        let hearts = Match(date: "2026-12-17", time: "20:00", homeTeam: "Pafos", awayTeam: "Hearts",
+                           awayTeamId: "231", league: "UEFA Conference League", tvChannels: [])
+        let favourites = FixtureBrowseSelectionResolver.filterMatches(
+            [fixture("Inter Club d'Escaldes", "398"), fixture("Inter", "398"), hearts,
+             domestic("Watford", "202"), domestic("Norwich", "209"), domestic("Norwich", "999")],
+            topMatchesOnly: false, selectedCompetitionIDs: [], competitions: competitions,
+            fixtureViewOptionIDs: [FixtureViewOptionID.topTeamsPreset, "team:watford", "team:norwich-city"],
+            includePostponed: false, topTeamsMatcher: matcher
+        )
+        #expect(favourites.map(\.homeTeam) == ["Pafos", "Watford", "Norwich"])
         let promotedPremierLeagueTeams = Match(
             date: "2026-08-29", time: "15:00",
             homeTeam: "Coventry City", awayTeam: "Hull City",
@@ -2541,6 +2578,12 @@ struct Top_ScoresTests {
         let falseComoros = team("Comoros", ["Como"], 1753)
         let paris = team("Paris Saint-Germain", ["PSG", "Paris SG"], 1955)
         let parisAlias = team("Paris SG", [], 1955)
+        let oxfordClubs = [
+            TopTeamsPresetTeam(id: "oxford-city", name: "Oxford City", aliases: ["Oxford"],
+                               sourceTeamIDs: ["4032"], elo: nil, countryCode: "ENG"),
+            TopTeamsPresetTeam(id: "oxford-united", name: "Oxford United", aliases: ["Oxford"],
+                               sourceTeamIDs: ["211"], elo: nil, countryCode: "ENG"),
+        ]
         let definition = TopTeamsPresetDefinition(
             schemaVersion: 1,
             id: FixtureViewOptionID.topTeamsPreset,
@@ -2553,7 +2596,7 @@ struct Top_ScoresTests {
             qualifyingRoundPatterns: [],
             displaySections: [],
             unconditionalTeams: [],
-            conditionalUEFATeams: [arsenal, falseArsenal, como, falseComoros, paris, parisAlias],
+            conditionalUEFATeams: [arsenal, falseArsenal, como, falseComoros, paris, parisAlias] + oxfordClubs,
             majorTeams: [arsenal, falseArsenal, como, falseComoros, paris, parisAlias],
             updatedAt: nil,
             sources: nil
@@ -2562,7 +2605,7 @@ struct Top_ScoresTests {
         let sanitized = definition.sanitized()
 
         #expect(sanitized.majorTeams.map(\.name) == ["Arsenal", "Como", "Paris Saint-Germain"])
-        #expect(sanitized.conditionalUEFATeams.map(\.name) == ["Arsenal", "Como", "Paris Saint-Germain"])
+        #expect(sanitized.conditionalUEFATeams == sanitized.majorTeams + oxfordClubs)
         #expect(sanitized.majorTeams.last?.aliases.contains("Paris SG") == true)
     }
 
@@ -5399,8 +5442,9 @@ struct Top_ScoresTests {
             (" 3XC ", "FPLTripleCaptainBadge", "3"),
             ("wildcard", "FPLWildcardBadge", "3"),
             ("wildcard_2", "FPLWildcardBadge", "3"),
-            ("freehit", nil, "3*"),
-            ("bboost", nil, "3*"),
+            ("freehit", "FPLFreeHitBadge", "3"),
+            ("unknown", nil, "3*"),
+            ("bboost", "FPLBenchBoostBadge", "3"),
             (nil, nil, "3")
         ] as [(String?, String?, String)] {
             let chip = code.map(FantasyChip.init(code:))

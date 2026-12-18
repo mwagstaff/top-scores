@@ -63,6 +63,11 @@ test("SSR Scout hydrates, edits, switches pitches and fits narrow and wide scree
       if (path.endsWith("/plan")) plans++;
       if (path.endsWith("/scout")) forecasts++;
       if (blocked || (blockStatus && path.endsWith("/status"))) return r.abort();
+      if (path === "/api/fpl/profile/2") return r.fulfill({ json: { name: "Rival United" } });
+      if (path === "/api/v1/fantasy/scout/rival/2/1" || path === "/api/v1/fantasy/scout/rival/123/2") {
+        return r.fulfill({ json: { week: 15, action: "1 transfer", moves: ["Hill → Muñoz"], captaincy: "Captain Wirtz",
+          projection: "60.1 projected points", assumptions: "Based on published GW14 picks." } });
+      }
       if (path.endsWith("/manager/1")) return r.fulfill({ json: { gw: 14, team, scores: {} } });
       if (path.endsWith("/history")) return r.fulfill({ json: {
         expertTotals: { FFScout: { scout: 101, expert: 110, weeks: 2, retrospective: 1 }, PL: { scout: 51, expert: 0, weeks: 1, retrospective: 0 } },
@@ -111,7 +116,7 @@ test("SSR Scout hydrates, edits, switches pitches and fits narrow and wide scree
     await page
       .locator('.sc-tabs button[aria-label^="Current team, "]:not([aria-label*="enter squad"])')
       .waitFor();
-    assert.deepEqual(await tabs.locator("span").allTextContents(), ["Scout picks", "With recommendations", "Current team"]);
+    assert.deepEqual(await tabs.locator("span").allTextContents(), ["Scout picks", "Recommended changes", "Current team"]);
     const timing = page.getByRole("status").filter({ hasText: "Checking Wildcard timing" });
     await timing.waitFor();
     const spinner = timing.locator("[aria-hidden=true]");
@@ -120,6 +125,39 @@ test("SSR Scout hydrates, edits, switches pitches and fits narrow and wide scree
     assert.equal(await spinner.evaluate(el => el.getAnimations().length), 0);
     finishTiming();
     await timing.waitFor({ state: "hidden" });
+    const slots = () => page.locator(".fpl-pitch .fpl-position").evaluateAll(rows =>
+      rows.map(row => [...row.querySelectorAll(".sc-player")].map(card => ({
+        name: card.querySelector("strong").textContent, changed: card.classList.contains("sc-changed"),
+      }))));
+    await page.locator('.sc-tabs button[aria-label^="Recommended changes, "]:not([aria-label*="enter squad"])').waitFor();
+    let original = await slots();
+    for (const tab of [1, 2, 0]) {
+      await tabs.nth(tab).click();
+      const next = await slots();
+      next.forEach((row, i) => row.forEach((card, j) => {
+        const previousIndex = original[i].findIndex(p => p.name === card.name);
+        assert.equal(card.changed, previousIndex < 0);
+        if (row.length === original[i].length && previousIndex >= 0) assert.equal(j, previousIndex);
+      }));
+      if (process.env.SCOUT_SCREENSHOTS && tab === 1) {
+        await page.locator(".fpl-pitch").screenshot({path: process.env.SCOUT_SCREENSHOTS + "/changed-lineup.png"});
+      }
+      original = next;
+    }
+    await page.getByRole("button", {name:"Scout a rival"}).click();
+    const rival = page.getByRole("dialog", {name:"Scout a rival"});
+    assert.equal(await rival.getByLabel("Team", {exact:true}).inputValue(), "2");
+    await rival.getByRole("option", {name:"Rival United · 2"}).waitFor({state:"attached"});
+    await rival.getByRole("button", {name:"Get recommendations"}).click();
+    await rival.getByText("FPL Scout · Team 2 · GW15").waitFor();
+    await rival.getByLabel("Team", {exact:true}).selectOption("manual");
+    await rival.getByLabel("FPL team ID", {exact:true}).fill("123");
+    await rival.getByLabel("Assumed free transfers").selectOption("2");
+    await rival.getByRole("button", {name:"Get recommendations"}).click();
+    await page.evaluate(() => Object.defineProperty(navigator, "share", {value: async data => { window.sharedScout = data.text; }}));
+    await rival.getByRole("button", {name:"Share recommendations"}).click();
+    assert.match(await page.evaluate(() => window.sharedScout), /Team 123.*Hill →.*published GW14/s);
+    await rival.getByRole("button", {name:"Close"}).click();
     await page.locator(".sc-wide button.sc-option").filter({hasText:"Wildcard"}).waitFor();
     const options = page.locator(".sc-wide button.sc-option");
     for (const [label, hit] of [["Make no transfers", "0"], ["1 transfer", "0"], ["2 transfers", "-4"], ["Wildcard", "0"]]) {
@@ -207,6 +245,38 @@ test("SSR Scout hydrates, edits, switches pitches and fits narrow and wide scree
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       if (process.env.SCOUT_SCREENSHOTS)
         await page.screenshot({ path: process.env.SCOUT_SCREENSHOTS + "/" + width + ".png", fullPage: true });
+    }
+    if (!process.env.SCOUT_SAMPLE) {
+      const targets = [data.players[0], data.players[16]];
+      await page.getByRole("button", { name: "Include players", exact: true }).click();
+      const picker = page.getByRole("dialog", { name: "Include players" });
+      for (const target of targets) {
+        await picker.getByRole("searchbox").fill(target.full);
+        await picker.getByRole("button").filter({hasText: target.full + " ·"}).click();
+      }
+      await picker.getByRole("button", { name: "Build squad" }).click();
+      await page.locator('.sc-tabs button[aria-label^="Recommended changes, "][aria-pressed=true]').waitFor();
+      for (const target of targets) await page.locator(".fpl-player").getByText(target.name, { exact: true }).waitFor();
+      const excludeButton = page.getByRole("button", { name: "Exclude players", exact: true });
+      await excludeButton.click();
+      const exclusions = page.getByRole("dialog", { name: "Exclude players" });
+      for (const target of targets) {
+        await exclusions.getByRole("searchbox").fill(target.full);
+        await exclusions.getByRole("button").filter({hasText: target.full + " ·"}).click();
+      }
+      await exclusions.getByRole("button", { name: "Build squad" }).click();
+      await page.locator('.sc-tabs button[aria-label^="Recommended changes, "][aria-pressed=true]').waitFor();
+      assert.equal(await page.locator(".fpl-player").count(), 15);
+      for (const target of targets) {
+        assert.equal(await page.locator(".fpl-player").getByText(target.name, { exact: true }).count(), 0);
+      }
+      await excludeButton.click();
+      for (const target of targets) {
+        await exclusions.getByRole("button", {name: "Remove " + target.name, exact:true}).click();
+      }
+      await exclusions.getByRole("button", { name: "Build squad" }).click();
+      assert.equal(await page.locator(".sc-adviser").getByText(/^Excluded:/).count(), 0);
+      await tabs.first().click();
     }
     await page.getByRole("button", { name: "Table", exact: true }).click();
     await page.route("**/api/fpl/entry/*", route => {

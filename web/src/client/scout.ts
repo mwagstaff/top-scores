@@ -182,3 +182,19 @@ export type Advice = {
   detail?: string;
   reason?: string;
 };
+
+// Rows are centred. Reserve the nearest available slot for each returning player,
+// in their previous order, leaving enough room for the remaining returners.
+export function alignScoutRow(ids: number[], previous: number[]) {
+  const returning = previous.filter(id => ids.includes(id));
+  const slots = new Map<number, number>();
+  let next = 0;
+  returning.forEach((id, i) => {
+    const target = Math.round(previous.indexOf(id) + (ids.length - previous.length) / 2);
+    const index = Math.min(ids.length - returning.length + i, Math.max(next, target));
+    slots.set(index, id);
+    next = index + 1;
+  });
+  const entering = ids.filter(id => !returning.includes(id));
+  return ids.map((_, index) => slots.get(index) ?? entering.shift()!);
+}

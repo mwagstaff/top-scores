@@ -127,3 +127,24 @@ test('competition entry prefers next fixture and falls back to latest past match
     assert.equal(queries.at(-1)?.get('mode'),'results');
   } finally { globalThis.fetch = original; }
 });
+
+test('team page rejects a different Inter club in both the catalogue and match list', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async input => {
+    const url = String(input);
+    if (url.includes('/teams/catalog')) return Response.json({ teams: [
+      { name: "Inter Club d'Escaldes", aliases: ['Inter'], source_team_ids: ['398'] },
+      { name: 'Inter Milan', aliases: ['Inter'], source_team_ids: ['77'] },
+    ] });
+    if (url.includes('/matches?')) return Response.json(['398', '77'].map(id => ({
+      match_details_id: id, home_team: 'Inter', home_team_id: id, away_team: 'AGF', away_team_id: '2372', score_status: 'FT',
+    })));
+    return Response.json({ leagues: [], players: [] });
+  };
+  try {
+    const team = await loadTeam('Inter', '77');
+    assert.deepEqual(team.results.map(match => match.homeTeamId), ['77']);
+    assert.ok(team.names.includes('Inter Milan'));
+    assert.ok(!team.names.includes("Inter Club d'Escaldes"));
+  } finally { globalThis.fetch = original; }
+});

@@ -128,6 +128,18 @@ export function createFantasyService(fetcher = fetch, apiBaseUrl) {
         }, 0) : null,
         history: picks.entry_history, updatedAt: new Date().toISOString() };
     },
+    async leagueChips(id, page, event) {
+      const { standings } = await get(`leagues-classic/${id}/standings/?page_standings=${page}`, 60_000);
+      const chips = {};
+      // Fetch only published picks for the visible page, in bounded batches.
+      for (let start = 0; start < standings.results.length; start += 6) {
+        await Promise.all(standings.results.slice(start, start + 6).map(async ({ entry }) => {
+          const picks = await get(`entry/${entry}/event/${event}/picks/`, 300_000).catch(() => null);
+          if (picks?.active_chip) chips[entry] = picks.active_chip;
+        }));
+      }
+      return chips;
+    },
     async player(id) {
       const [bootstrap, summary] = await Promise.all([get('bootstrap-static/', 300_000), get(`element-summary/${id}/`, 60_000)]);
       const player = bootstrap.elements.find(p => p.id === id);
@@ -158,6 +170,7 @@ export function registerFantasy(app, apiBaseUrl) {
   route('/api/fpl/entry/:id', req => service.squad(Number(req.params.id), Number(req.query.event) || undefined));
   route('/api/fpl/profile/:id', req => service.get(`entry/${req.params.id}/`, 60_000));
   route('/api/fpl/league/:id', req => service.get(`leagues-classic/${req.params.id}/standings/?page_standings=${Number(req.query.page) || 1}`, 60_000));
+  route('/api/fpl/league/:id/chips/:event', req => service.leagueChips(req.params.id, Number(req.query.page) || 1, req.params.event));
   route('/api/fpl/player/:id', req => service.player(Number(req.params.id)));
   return service;
 }

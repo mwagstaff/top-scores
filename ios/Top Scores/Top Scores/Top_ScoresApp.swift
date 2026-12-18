@@ -39,6 +39,7 @@ struct Top_ScoresApp: App {
                     guard scenePhase == .active else { return }
                     while !Task.isCancelled {
                         await FantasyPreferenceSync.shared.synchronize()
+                        await FantasyPreferenceSync.shared.syncCompetitions(preferences)
                         do { try await Task.sleep(for: .seconds(15)) } catch { break }
                     }
                 }

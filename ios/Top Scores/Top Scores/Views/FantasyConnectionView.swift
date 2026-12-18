@@ -44,7 +44,10 @@ struct FantasyConnectionView: View {
                         }
                     }
                 } else {
-                    Section("Start on the website") {
+                    Section("Top Scores account") {
+                        NavigationLink("Sync with Google or Apple") { TopScoresAccountView() }
+                    }
+                    Section("Connect with a QR code") {
                         Text("On the website’s FPL page, choose Connect to app. Scan its QR code with your phone’s camera, then confirm the connection here.")
                         Text("The website imports your team, rivals and saved leagues automatically. No account or FPL password needed.").font(.footnote)
                     }

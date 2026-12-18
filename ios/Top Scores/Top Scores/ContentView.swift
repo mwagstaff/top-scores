@@ -14,6 +14,7 @@ struct ContentView: View {
     let matchesStore: MatchesStore
 
     @AppStorage("fantasy.managerEntryID") private var fantasyManagerEntryID = ""
+    @AppStorage("account.provider") private var accountProvider = ""
     @State private var selectedTab = 0
     private struct BrowserPairingTarget: Identifiable { let id: String }
     @State private var browserPairingTarget: BrowserPairingTarget?
@@ -78,7 +79,12 @@ struct ContentView: View {
                 .tag(2)
             ProfileView()
                 .tabItem {
-                    Label("Profile", systemImage: "person.crop.circle")
+                    if accountProvider.isEmpty {
+                        Label("Profile", systemImage: "person.crop.circle")
+                    } else {
+                        Label("Profile", image: "SignedInAccount")
+                            .accessibilityLabel("Profile, signed in")
+                    }
                 }
                 .tag(3)
         }

@@ -197,7 +197,13 @@ struct TopTeamsPresetDefinition: Codable, Equatable, Sendable {
             let teamKeys = Set(([team.name] + team.aliases).map(normalizedTeamKey).filter { !$0.isEmpty })
             guard !teamKeys.isEmpty else { continue }
 
-            if let index = keysByIndex.firstIndex(where: { !$0.isDisjoint(with: teamKeys) }) {
+            if let index = result.indices.first(where: { index in
+                let ids = result[index].sourceTeamIDs
+                if !ids.isEmpty && !team.sourceTeamIDs.isEmpty {
+                    return ids.contains(where: team.sourceTeamIDs.contains)
+                }
+                return !keysByIndex[index].isDisjoint(with: teamKeys)
+            }) {
                 let existing = result[index]
                 var aliases = Set(existing.aliases + team.aliases)
                 if normalizedTeamKey(team.name) != normalizedTeamKey(existing.name) {
@@ -245,31 +251,54 @@ struct TopTeamsPresetSources: Codable, Equatable, Sendable {
     }
 }
 
+// Only entries missing a BSD ID can match an identified fixture by name.
+private nonisolated struct FixtureTeamIndex: Equatable, Sendable {
+    private var ids = Set<String>()
+    private var names = Set<String>()
+    private var namesWithoutIDs = Set<String>()
+
+    mutating func add(_ name: String, aliases: [String], sourceIDs: [String]) {
+        let validIDs = sourceIDs.filter { !$0.isEmpty }
+        ids.formUnion(validIDs)
+        for candidate in [name] + aliases {
+            let keys = TeamIdentityStore.shared.normalizedKeys(for: candidate)
+            names.formUnion(keys)
+            if validIDs.isEmpty { namesWithoutIDs.formUnion(keys) }
+        }
+    }
+
+    var isEmpty: Bool { ids.isEmpty && names.isEmpty }
+
+    func matches(_ match: Match) -> Bool {
+        matches(match.homeTeam, id: match.homeTeamId) || matches(match.awayTeam, id: match.awayTeamId)
+    }
+
+    private func matches(_ name: String, id: String?) -> Bool {
+        let candidates: Set<String>
+        if let id, !id.isEmpty {
+            if ids.contains(id) { return true }
+            candidates = namesWithoutIDs
+        } else {
+            candidates = names
+        }
+        return !candidates.isEmpty && !TeamIdentityStore.shared.normalizedKeys(for: name).isDisjoint(with: candidates)
+    }
+}
+
 nonisolated struct PremierLeagueTeamMatcher: Equatable, Sendable {
     static let empty = PremierLeagueTeamMatcher(teams: [])
 
-    private let sourceTeamIDs: Set<String>
-    private let normalizedTeamKeys: Set<String>
+    private var index = FixtureTeamIndex()
 
     init(teams: [TeamCatalogEntry]) {
-        sourceTeamIDs = Set(teams.flatMap(\.sourceTeamIDs))
-        normalizedTeamKeys = Set(
-            teams.flatMap { team in
-                [team.name] + team.aliases
-            }.flatMap { name in
-                TeamIdentityStore.shared.normalizedKeys(for: name)
-            }
-        )
+        for team in teams {
+            index.add(team.name, aliases: team.aliases, sourceIDs: team.sourceTeamIDs)
+        }
     }
 
-    var isEmpty: Bool {
-        sourceTeamIDs.isEmpty && normalizedTeamKeys.isEmpty
-    }
+    var isEmpty: Bool { index.isEmpty }
 
-    func matches(_ match: Match) -> Bool {
-        matches(teamName: match.homeTeam, sourceTeamID: match.homeTeamId) ||
-            matches(teamName: match.awayTeam, sourceTeamID: match.awayTeamId)
-    }
+    func matches(_ match: Match) -> Bool { index.matches(match) }
 
     /// English clubs in UEFA club competitions are Premier League clubs, so this
     /// catalogue identifies them for the Scores row highlight.
@@ -286,14 +315,6 @@ nonisolated struct PremierLeagueTeamMatcher: Equatable, Sendable {
         league.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
             .lowercased()
             .filter { $0.isLetter || $0.isNumber }
-    }
-
-    private func matches(teamName: String, sourceTeamID: String?) -> Bool {
-        if let sourceTeamID, sourceTeamIDs.contains(sourceTeamID) {
-            return true
-        }
-        return !TeamIdentityStore.shared.normalizedKeys(for: teamName)
-            .isDisjoint(with: normalizedTeamKeys)
     }
 }
 
@@ -393,23 +414,27 @@ final class PremierLeagueTeamsStore: ObservableObject {
 
 nonisolated struct TopTeamsPresetMatcher: Sendable {
     private let definition: TopTeamsPresetDefinition
-    private let unconditionalTeamIDs: Set<String>
-    private let unconditionalTeamKeys: Set<String>
-    private let conditionalTeamIDs: Set<String>
-    private let conditionalTeamKeys: Set<String>
+    private(set) var sourceIDsBySelector: [String: Set<String>] = [:]
+    private var unconditional = FixtureTeamIndex()
+    private var conditional = FixtureTeamIndex()
 
     init(definition: TopTeamsPresetDefinition) {
         self.definition = definition
-        unconditionalTeamIDs = Set(definition.unconditionalTeams.flatMap(\.sourceTeamIDs))
-        unconditionalTeamKeys = Self.teamKeys(definition.unconditionalTeams)
-        conditionalTeamIDs = Set(definition.conditionalUEFATeams.flatMap(\.sourceTeamIDs))
-        conditionalTeamKeys = Self.teamKeys(definition.conditionalUEFATeams)
+        // Custom favourites and rivalries use the same stable selectors as the preset.
+        for team in definition.unconditionalTeams + definition.conditionalUEFATeams {
+            sourceIDsBySelector[team.id, default: []].formUnion(team.sourceTeamIDs.filter { !$0.isEmpty })
+        }
+        for team in definition.unconditionalTeams {
+            unconditional.add(team.name, aliases: team.aliases, sourceIDs: team.sourceTeamIDs)
+        }
+        for team in definition.conditionalUEFATeams {
+            conditional.add(team.name, aliases: team.aliases, sourceIDs: team.sourceTeamIDs)
+        }
     }
 
     func matches(_ match: Match, competitionID: String?) -> Bool {
         if competitionID == (definition.premierLeagueCompetitionID ?? "premier-league") ||
-            teamMatches(match.homeTeam, sourceID: match.homeTeamId, ids: unconditionalTeamIDs, keys: unconditionalTeamKeys) ||
-            teamMatches(match.awayTeam, sourceID: match.awayTeamId, ids: unconditionalTeamIDs, keys: unconditionalTeamKeys) {
+            unconditional.matches(match) {
             return true
         }
 
@@ -426,17 +451,7 @@ nonisolated struct TopTeamsPresetMatcher: Sendable {
             return false
         }
 
-        return teamMatches(
-            match.homeTeam,
-            sourceID: match.homeTeamId,
-            ids: conditionalTeamIDs,
-            keys: conditionalTeamKeys
-        ) || teamMatches(
-            match.awayTeam,
-            sourceID: match.awayTeamId,
-            ids: conditionalTeamIDs,
-            keys: conditionalTeamKeys
-        )
+        return conditional.matches(match)
     }
 
     private func isQualifyingRound(_ match: Match) -> Bool {
@@ -447,24 +462,6 @@ nonisolated struct TopTeamsPresetMatcher: Sendable {
         return definition.qualifyingRoundPatterns.contains { pattern in
             normalizedRound.contains(Self.normalizedKey(pattern))
         }
-    }
-
-    private func teamMatches(
-        _ name: String,
-        sourceID: String?,
-        ids: Set<String>,
-        keys: Set<String>
-    ) -> Bool {
-        if let sourceID, ids.contains(sourceID) { return true }
-        return !TeamIdentityStore.shared.normalizedKeys(for: name).isDisjoint(with: keys)
-    }
-
-    private static func teamKeys(_ teams: [TopTeamsPresetTeam]) -> Set<String> {
-        Set(teams.flatMap { team in
-            [team.name] + team.aliases
-        }.flatMap { name in
-            Array(TeamIdentityStore.shared.normalizedKeys(for: name)) + [normalizedKey(name)]
-        })
     }
 
     private static func normalizedKey(_ value: String) -> String {

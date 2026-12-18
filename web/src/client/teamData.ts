@@ -26,10 +26,17 @@ export function loadTeam(name: string, suppliedId?: string, refresh = false): Pr
     const publish = (section?: string) => { if (section) result.pending = result.pending?.filter(item => item !== section); const snapshot = { ...result, errors: [...result.errors] }; snapshots.set(key, snapshot); listeners.get(key)?.forEach(listener => listener(snapshot)); };
     publish();
     const today = localDate();
+    const involvesTeam = (match: Match) => {
+      if (!result.id) return true;
+      const matchesSide = (team: string, id?: string | null) => id
+        ? id === result.id
+        : result.names.some(alias => teamNameKey(alias) === teamNameKey(team));
+      return matchesSide(match.homeTeam, match.homeTeamId) || matchesSide(match.awayTeam, match.awayTeamId);
+    };
     const matches = async (mode: string) => {
       const query = new URLSearchParams({ team: name, mode, start: mode === 'fixtures' ? today : moveDate(today, -365), end: mode === 'fixtures' ? '9999-12-31' : today, sort: mode === 'fixtures' ? 'asc' : 'desc', filter_mode: 'intersection', page_size: '200', page: '1', time_zone: browserTimeZone() });
       const raw = await json(`matches?${query}`);
-      return (Array.isArray(raw) ? raw : raw.matches || []).map(normalizeMatch).filter((match: Match) => mode === 'results' ? isMatchFinished(match) || isMatchAbandoned(match) : !isMatchFinished(match) && !isMatchAbandoned(match));
+      return (Array.isArray(raw) ? raw : raw.matches || []).map(normalizeMatch).filter(involvesTeam).filter((match: Match) => mode === 'results' ? isMatchFinished(match) || isMatchAbandoned(match) : !isMatchFinished(match) && !isMatchAbandoned(match));
     };
     const tasks = [
       matches('fixtures').then(data => { result.fixtures = data; }).catch(() => result.errors.push('Upcoming fixtures')).finally(() => publish('Upcoming fixtures')),
@@ -38,8 +45,14 @@ export function loadTeam(name: string, suppliedId?: string, refresh = false): Pr
       (async () => {
         const catalogTask = (async () => { try {
           const catalog = await json(`teams/catalog?${new URLSearchParams({ q: name, limit: '200' })}`);
-          const entry = catalog.teams.find((team: { name: string; aliases: string[] }) => [team.name, ...team.aliases].some(alias => teamNameKey(alias) === teamNameKey(name)));
+          type Entry = { name: string; aliases: string[]; source_team_ids?: string[] };
+          const entries: Entry[] = catalog.teams;
+          const entry = entries.find(team => suppliedId && team.source_team_ids?.includes(suppliedId)) ||
+            entries.find(team => (!suppliedId || !team.source_team_ids?.length) &&
+              [team.name, ...team.aliases].some(alias => teamNameKey(alias) === teamNameKey(name)));
           if (entry) { result.names = [name, entry.name, ...entry.aliases]; result.id ||= entry.source_team_ids?.find((id: string) => /^\d+$/.test(id)); }
+          result.fixtures = result.fixtures.filter(involvesTeam);
+          result.results = result.results.filter(involvesTeam);
         } catch { /* Supplied BSD identifiers still allow squad and manager loading. */ }
         })();
         if (!result.id) await catalogTask;

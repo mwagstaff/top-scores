@@ -1,3 +1,4 @@
+import { useAccountProvider } from "../accountCompetitions";
 import { KeyHint } from "../keyboard";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { useEffect, useState, type PropsWithChildren } from "react";
@@ -11,7 +12,10 @@ import { competitionLogo } from "../competitionLogos";
 import { isMatchAbandoned, isMatchFinished, isMatchLive } from "../matchState";
 import { ScrollPosition } from "./ScrollPosition";
 
+const signedInAvatar = new URL("../assets/signed-in-account.png", import.meta.url).href;
+
 export function AppShell({ children }: PropsWithChildren) {
+  const accountProvider = useAccountProvider();
   const location = useLocation();
   const isFantasy = location.pathname === "/fpl" || location.pathname === "/fpl/settings" || location.pathname === "/fpl/scout";
   const [competitions, setCompetitions] = useState<Competition[]>([]);
@@ -76,6 +80,7 @@ export function AppShell({ children }: PropsWithChildren) {
     { to: "/results", label: "Results", mark: "↙" },
     { to: "/tables", label: "Tables", mark: "≡" },
     { to: "/fpl", label: "FPL", mark: "♜" },
+    { to: "/account", label: "Account", mark: "◎" },
   ];
   return (
     <div className="football-app" onMouseOver={prefetchTeam} onFocus={prefetchTeam}>
@@ -100,10 +105,12 @@ export function AppShell({ children }: PropsWithChildren) {
           </Link>
           <nav className="main-nav" aria-label="Primary">
             {nav.map((item) => (
-              <NavLink key={item.to} to={item.to}>
-                <span aria-hidden="true">{item.to === "/fpl" ? <img className="nav-fpl-icon" src="/generated-assets/fpl-lion.png" width="20" height="22" alt="" /> : item.mark}</span>
+              <NavLink key={item.to} to={item.to} aria-label={item.to === "/account" && accountProvider ? "Account, signed in" : undefined}>
+                {item.to === "/account" && accountProvider ? (
+                  <img src={signedInAvatar} alt="" width="26" height="26" />
+                ) : <span aria-hidden="true">{item.to === "/fpl" ? <img className="nav-fpl-icon" src="/generated-assets/fpl-lion.png" width="20" height="22" alt="" /> : item.mark}</span>}
                 <span>{item.label}</span>
-                <KeyHint>{{ "/": "S", "/tv": "V", "/results": "R", "/tables": "T", "/fpl": "F" }[item.to]!}</KeyHint>
+                {item.to !== "/account" && <KeyHint>{{ "/": "S", "/tv": "V", "/results": "R", "/tables": "T", "/fpl": "F" }[item.to]!}</KeyHint>}
               </NavLink>
             ))}
           </nav>

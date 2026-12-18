@@ -529,6 +529,10 @@ final class TeamIdentityStore: @unchecked Sendable {
         _ candidate: String?,
         for fullName: String
     ) -> String? {
+        ConfiguredTeamShortNames.name(for: fullName) ?? readableShortName(candidate, for: fullName)
+    }
+
+    nonisolated private static func readableShortName(_ candidate: String?, for fullName: String) -> String? {
         let trimmedFullName = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
         var trimmedCandidate = candidate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmedFullName.isEmpty,
@@ -568,7 +572,7 @@ final class TeamIdentityStore: @unchecked Sendable {
         guard !trimmedFullName.isEmpty else { return nil }
         let fullNameKey = normalizedKey(trimmedFullName)
         let shorterNames = candidates
-            .compactMap { displayShortName($0, for: trimmedFullName) }
+            .compactMap { readableShortName($0, for: trimmedFullName) }
             .filter {
                 !$0.isEmpty &&
                     $0.count < trimmedFullName.count &&

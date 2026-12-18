@@ -215,3 +215,14 @@ test("buildTeamCatalog keeps only the latest domestic league membership", () => 
     false
   );
 });
+
+test("Inter Milan retains the legacy inter selector independently of other Inter clubs", () => {
+  const teams = buildTeamCatalog([
+    { league: "FA Cup", home_team: "Inter Club d'Escaldes", home_team_id: "398", away_team: "Inter Milan", away_team_id: "77" },
+    { league: "FA Cup", home_team: "Inter Turku", home_team_id: "999", away_team: "Inter", away_team_id: "77" },
+  ], competitions);
+  assert.equal(new Set(teams.map(team => team.id)).size, 3);
+  const index = buildTeamCatalogIndex(teams);
+  assert.deepEqual(index.get("inter").source_team_ids, ["77"]);
+  assert.deepEqual(index.get("inter-club-descaldes").source_team_ids, ["398"]);
+});

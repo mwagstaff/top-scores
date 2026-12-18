@@ -1,3 +1,4 @@
+import { accountAuth } from './account-auth.mjs';
 import maintenance from './server-shared/fpl_maintenance.cjs';
 import Database from 'better-sqlite3';
 import express from 'express';
@@ -57,6 +58,14 @@ export function createSyncStore(filename = ':memory:', now = Date.now) {
   db.pragma('foreign_keys = ON');
   db.exec(`CREATE TABLE IF NOT EXISTS spaces (id TEXT PRIMARY KEY, preferences TEXT NOT NULL, revision INTEGER NOT NULL, touched INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE, token TEXT UNIQUE NOT NULL, label TEXT NOT NULL, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS accounts (provider TEXT NOT NULL, subject TEXT NOT NULL, space TEXT UNIQUE NOT NULL REFERENCES spaces(id) ON DELETE CASCADE, competitions TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(provider,subject));
+    CREATE TABLE IF NOT EXISTS account_devices (id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS squad_sharing_disabled (space TEXT PRIMARY KEY REFERENCES accounts(space) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS account_squads (
+      space TEXT PRIMARY KEY REFERENCES accounts(space) ON DELETE CASCADE,
+      phone TEXT NOT NULL REFERENCES account_devices(id) ON DELETE CASCADE,
+      manager INTEGER NOT NULL, expires INTEGER NOT NULL, payload TEXT, updated INTEGER
+    );
     CREATE TABLE IF NOT EXISTS pairs (token TEXT PRIMARY KEY, code TEXT UNIQUE NOT NULL, space TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE, issuer TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS scout_grants (
       browser TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
@@ -87,10 +96,15 @@ export function createSyncStore(filename = ':memory:', now = Date.now) {
     db.prepare('INSERT INTO devices VALUES (?, ?, ?, ?, ?)').run(id, space, hash(token), label === 'ios' ? 'iPhone / iPad' : 'Web browser', now() + lifetime);
     return { token, deviceID: id, ...snapshot(space) };
   };
+  const accountSharing = d => d.label === 'iPhone / iPad' && !!db.prepare(
+    'SELECT 1 FROM account_devices WHERE id=? AND NOT EXISTS (SELECT 1 FROM squad_sharing_disabled WHERE space=?)'
+  ).get(d.id,d.space);
   const save = (space, preferences) => {
     preferences = validatePreferences(preferences);
-    if (snapshot(space).preferences.manager !== preferences.manager)
+    if (snapshot(space).preferences.manager !== preferences.manager) {
+      db.prepare('DELETE FROM account_squads WHERE space=?').run(space);
       db.prepare('DELETE FROM scout_grants WHERE browser IN (SELECT id FROM devices WHERE space = ?)').run(space);
+    }
     if (!equal(snapshot(space).preferences, preferences)) db.prepare('UPDATE spaces SET preferences = ?, revision = revision + 1, touched = ? WHERE id = ?').run(JSON.stringify(preferences), now(), space);
     return snapshot(space);
   };
@@ -109,18 +123,65 @@ export function createSyncStore(filename = ':memory:', now = Date.now) {
   return {
     close: () => db.close(),
     cleanup: () => db.transaction(() => {
+      db.prepare('DELETE FROM account_squads WHERE expires <= ?').run(now());
+      db.prepare('UPDATE account_squads SET payload=NULL WHERE updated < ?').run(now()-6*3600_000);
       db.prepare('DELETE FROM scout_grants WHERE expires <= ?').run(now());
       db.prepare('UPDATE scout_grants SET payload = NULL WHERE updated < ?').run(now()-6*3600_000);
       db.prepare('DELETE FROM pairs WHERE expires <= ?').run(now());
       db.prepare('DELETE FROM browser_pairs WHERE expires <= ?').run(now());
       db.prepare('DELETE FROM devices WHERE expires <= ?').run(now());
-      db.prepare('DELETE FROM spaces WHERE touched < ? OR NOT EXISTS (SELECT 1 FROM devices WHERE devices.space = spaces.id)').run(now() - lifetime);
+      db.prepare('DELETE FROM spaces WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE accounts.space = spaces.id) AND (touched < ? OR NOT EXISTS (SELECT 1 FROM devices WHERE devices.space = spaces.id))').run(now() - lifetime);
     })(),
     create: db.transaction((preferences, label) => {
       preferences = validatePreferences(preferences);
       const space = randomUUID();
       db.prepare('INSERT INTO spaces VALUES (?, ?, 1, ?)').run(space, JSON.stringify(preferences), now());
       return addDevice(space, label);
+    }),
+    signIn: db.transaction(({ provider, subject }, preferences, label, oldToken) => {
+      preferences = validatePreferences(preferences);
+      let space = db.prepare('SELECT space FROM accounts WHERE provider=? AND subject=?').get(provider, subject)?.space;
+      if (!space) {
+        space = randomUUID();
+        db.prepare('INSERT INTO spaces VALUES (?, ?, 1, ?)').run(space, JSON.stringify(preferences), now());
+        db.prepare('INSERT INTO accounts(provider,subject,space) VALUES (?,?,?)').run(provider, subject, space);
+      }
+      if (oldToken) db.prepare('DELETE FROM devices WHERE token=?').run(hash(oldToken));
+      if (db.prepare('SELECT count(*) AS n FROM devices WHERE space=? AND expires>?').get(space,now()).n >= 20)
+        fail(400, 'Disconnect an unused device before signing in on another.');
+      const session = addDevice(space, label);
+      db.prepare('INSERT INTO account_devices VALUES (?)').run(session.deviceID);
+      return { ...session, provider };
+    }),
+    ownedSpace: (token, identity) => {
+      const d = device(token);
+      const account = db.prepare('SELECT space FROM accounts JOIN account_devices ON account_devices.id=? WHERE space=? AND provider=? AND subject=?').get(d.id,d.space,identity.provider,identity.subject);
+      if (!account) fail(403, 'Verify the same account to delete it.');
+      return account.space;
+    },
+    deleteAccount: space => db.prepare('DELETE FROM spaces WHERE id=?').run(space),
+    account: token => {
+      const d = device(token);
+      return db.prepare('SELECT provider, competitions FROM accounts JOIN account_devices ON account_devices.id=? WHERE space=?').get(d.id, d.space);
+    },
+    competitions: db.transaction((token, changes, defaults = {}, checkConflict = false) => {
+      const d = device(token);
+      const row = db.prepare('SELECT competitions FROM accounts JOIN account_devices ON account_devices.id=? WHERE space=?').get(d.id, d.space);
+      if (!row) fail(403, 'Sign in to sync competitions.');
+      const value = JSON.parse(row.competitions);
+      if (checkConflict && Object.entries(defaults).some(([key, field]) => Object.hasOwn(value,key) && !equal(value[key],field))) return value;
+      const missing = Object.fromEntries(Object.entries(defaults).filter(([key]) => !Object.hasOwn(value,key)));
+      const patch = {...missing,...changes};
+      for (const [key, field] of Object.entries(patch)) {
+        const lists = ['selectedLeagues','selectedFixtureViewOptionIDs','favouriteFixtureViewOptionIDs','selectedNotificationLeagues','selectedNotificationViewOptionIDs'];
+        const flags = ['hasSavedFavouriteFixtureView','showAllMatches','fixtureAllMajorMatchesEnabled','competitionFilterEnabled','notificationMatchesFixturesEnabled','notificationAllMajorMatchesEnabled','highlightEnglishEuropeanClubs','englishPremierLeagueTeamsOnly','majorUEFAClubGamesEnabled','homeNationsFilterEnabled','majorTournamentsFilterEnabled','notificationPremierLeagueTeamsOnly','notificationMajorUEFAClubGamesEnabled','notificationHomeNationsFilterEnabled','notificationMajorTournamentsFilterEnabled','premierLeagueMatchesFirst','showFACupEarlyRounds'];
+        if (!(lists.includes(key) && Array.isArray(field) && field.length <= 500 && field.every(v => typeof v === 'string' && v.length <= 200)) &&
+            !(flags.includes(key) && typeof field === 'boolean') &&
+            !(key === 'matchGroupSortOrder' && ['alphabetical','teamScore','kickoffThenAlphabetical','kickoffThenTeamScore'].includes(field))) fail(400, 'Invalid competition preference.');
+        value[key] = field;
+      }
+      if (Object.keys(patch).length) db.prepare('UPDATE accounts SET competitions=? WHERE space=?').run(JSON.stringify(value),d.space);
+      return value;
     }),
     beginBrowserPair: db.transaction((owner, input) => {
       const preferences = validatePreferences(input.preferences);
@@ -182,6 +243,17 @@ export function createSyncStore(filename = ':memory:', now = Date.now) {
       return { status: 'connected', once: false, ...added };
     }),
     cancelBrowserPair: (owner, id) => db.prepare('DELETE FROM browser_pairs WHERE owner = ? AND id = ?').run(hash(owner || ''), id || ''),
+    shareAccountSquad: db.transaction((token, allow) => {
+      const d = device(token);
+      if (d.label !== 'iPhone / iPad' || !db.prepare('SELECT id FROM account_devices WHERE id=?').get(d.id) ||
+          typeof allow !== 'boolean') fail(403, 'Sign in on your phone to change squad sharing.');
+      if (allow) db.prepare('DELETE FROM squad_sharing_disabled WHERE space=?').run(d.space);
+      else {
+        db.prepare('INSERT OR IGNORE INTO squad_sharing_disabled VALUES (?)').run(d.space);
+        db.prepare('DELETE FROM account_squads WHERE space=?').run(d.space);
+      }
+      return {ok:true};
+    }),
     scoutPermission: db.transaction((token,{browser,allow})=>{
       const d=device(token), manager=snapshot(d.space).preferences.manager;
       if(d.label!=='iPhone / iPad'||!manager||typeof allow!=='boolean'||!db.prepare("SELECT id FROM devices WHERE id=? AND space=? AND label='Web browser' AND expires>?").get(browser,d.space,now())) fail(403,'Choose a paired browser on your phone.');
@@ -198,19 +270,27 @@ export function createSyncStore(filename = ':memory:', now = Date.now) {
       const clean={ids:team.ids,captain:team.captain,vice:team.vice,free:amount(team.free),bank:amount(team.bank),used:amount(team.used),spent:amount(team.spent),
         sell:Object.fromEntries(team.ids.filter(id=>amount(team.sell?.[id])!=null).map(id=>[id,team.sell[id]])),
         chips:allowed.filter(c=>team.chips?.includes(c)),active:allowed.includes(team.active)?team.active:'',previousFreeHit:team.previousFreeHit===true};
+      if (accountSharing(d)) db.prepare(
+        'INSERT OR REPLACE INTO account_squads(space,phone,manager,expires,payload,updated) VALUES (?,?,?,?,?,?)'
+      ).run(d.space,d.id,manager,now()+6*3600_000,JSON.stringify({gw,team:clean}),now());
       db.prepare('UPDATE scout_grants SET payload=?,updated=? WHERE phone=? AND manager=? AND expires>?').run(JSON.stringify({gw,team:clean}),now(),d.id,manager,now());
       return {ok:true};
     }),
     scout: token=>{
       const d=device(token);
-      const grant=db.prepare('SELECT g.* FROM scout_grants g JOIN devices d ON d.id=g.phone WHERE browser=? AND g.expires>? AND d.expires>?').get(d.id,now(),now());
-      const info={device:d.id.slice(0,8),allowed:!!grant};
+      const individual=db.prepare('SELECT g.* FROM scout_grants g JOIN devices d ON d.id=g.phone WHERE browser=? AND g.expires>? AND d.expires>?').get(d.id,now(),now());
+      const shared = d.label === 'Web browser' && db.prepare('SELECT g.* FROM account_squads g JOIN account_devices a ON a.id=? JOIN devices p ON p.id=g.phone WHERE g.space=? AND g.expires>? AND p.expires>?').get(d.id,d.space,now(),now());
+      const grant = [individual,shared].filter(Boolean).sort((a,b)=>(b.updated || 0)-(a.updated || 0))[0];
+      const enabled = d.label === 'Web browser' && db.prepare(
+        'SELECT 1 FROM account_devices WHERE id=? AND NOT EXISTS (SELECT 1 FROM squad_sharing_disabled WHERE space=?)'
+      ).get(d.id,d.space);
+      const info={device:d.id.slice(0,8),allowed:!!(grant || enabled)};
       if(!grant?.payload||grant.updated<now()-6*3600_000||grant.manager!==snapshot(d.space).preferences.manager)return info;
       return {...info,manager:grant.manager,updated:grant.updated,...JSON.parse(grant.payload)};
     },
     read: token => {
       const d = device(token);
-      return { ...snapshot(d.space), deviceID: d.id, devices: db.prepare('SELECT id, label FROM devices WHERE space = ? AND expires > ?').all(d.space, now()).map(row=>db.prepare('SELECT 1 FROM scout_grants WHERE browser=? AND phone=? AND expires>?').get(row.id,d.id,now())?{...row,scout:true}:row) };
+      return { ...snapshot(d.space), accountSharesSquad: accountSharing(d), deviceID: d.id, devices: db.prepare('SELECT id, label FROM devices WHERE space = ? AND expires > ?').all(d.space, now()).map(row=>db.prepare('SELECT 1 FROM scout_grants WHERE browser=? AND phone=? AND expires>?').get(row.id,d.id,now())?{...row,scout:true}:row) };
     },
     update: db.transaction((token, input) => {
       const d = device(token), remote = snapshot(d.space);
@@ -252,6 +332,8 @@ export function createSyncStore(filename = ':memory:', now = Date.now) {
     }),
     disconnect: db.transaction((token, id) => {
       const d = device(token);
+      if (id && db.prepare('SELECT id FROM account_devices WHERE id=?').get(id) && !db.prepare('SELECT id FROM account_devices WHERE id=?').get(d.id))
+        fail(403, 'Sign in to manage account devices.');
       db.prepare('DELETE FROM devices WHERE space = ? AND id = ?').run(d.space, id || d.id);
     }),
   };
@@ -280,7 +362,7 @@ export function registerFantasySync(app, { fantasyService, store = createSyncSto
     if (req.get('Origin') && !allowedOrigins.has(req.get('Origin'))) return res.status(403).json({ error: 'This website address is not supported for FPL sync. Please use https://top-scores.com/fpl.' });
     if (req.get('Sec-Fetch-Site') === 'cross-site') return res.status(403).json({ error: 'Cross-site requests are not allowed.' });
     if (req.method !== 'GET' && !req.is('application/json')) return res.status(415).json({ error: 'JSON required.' });
-    const sensitive = ['/session', '/preview', '/redeem', '/pair', '/browser-pair', '/browser-pair/inspect', '/browser-pair/approve'].includes(req.path);
+    const sensitive = ['/account/start', '/account/finish', '/session', '/preview', '/redeem', '/pair', '/browser-pair', '/browser-pair/inspect', '/browser-pair/approve'].includes(req.path);
     const peer = req.socket.remoteAddress || '';
     const ip = /^(::ffff:)?127\.|^::1$/.test(peer) ? req.get('CF-Connecting-IP') || peer : peer;
     const key = `${ip}:${sensitive ? 'pair' : 'sync'}`, time = Date.now();
@@ -294,6 +376,32 @@ export function registerFantasySync(app, { fantasyService, store = createSyncSto
   });
   router.use(express.json({ limit: '32kb' }));
   const route = fn => (req, res, next) => { try { Promise.resolve(fn(req, res)).catch(next); } catch (error) { next(error); } };
+  const auth = accountAuth(app);
+  const clientOrigin = req => native(req) ? '' : req.get('Origin');
+  router.get('/account', route((req,res) => {
+    let provider;
+    try { provider = store.account(token(req))?.provider; } catch (e) { if (e.status !== 401) throw e; }
+    res.json({ provider, providers: auth.providers(native(req)) });
+  }));
+  router.post('/account/start', route((req,res) => {
+    if (!native(req) && !allowedOrigins.has(clientOrigin(req))) return res.sendStatus(403);
+    if (req.body.deleting && store.account(token(req))?.provider !== req.body.provider) return res.sendStatus(403);
+    res.json(auth.start(req.body.provider, native(req), clientOrigin(req), req.body.deleting === true));
+  }));
+  router.post('/account/finish', route(async (req,res) => {
+    const identity = native(req) && req.body.identityToken ? await auth.nativeApple(req.body) : auth.claim(req.body, native(req), clientOrigin(req));
+    send(req,res,store.signIn(identity, req.body.preferences, native(req) ? 'ios' : 'web', token(req)));
+  }));
+  router.post('/account/delete', route(async (req,res) => {
+    const identity = auth.claim(req.body, native(req), clientOrigin(req), true);
+    const space = store.ownedSpace(token(req), identity);
+    if (identity.provider === 'apple') await auth.revokeApple(identity.revokeToken);
+    store.deleteAccount(space);
+    res.clearCookie(cookieName, {httpOnly:true, secure, sameSite:'strict', path:'/'});
+    res.json({ok:true});
+  }));
+  router.post('/account/squad-sharing', route((req,res) => res.json(store.shareAccountSquad(token(req), req.body.allow))));
+  router.post('/account/competitions', route((req,res) => res.json(store.competitions(token(req), req.body.changes, req.body.defaults, req.body.checkConflict === true))));
   router.post('/browser-pair', route(async (req, res) => {
     const previous = readCookie(req, pendingCookie);
     const owner = /^[A-Za-z0-9_-]{43}$/.test(previous) ? previous : secret();

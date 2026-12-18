@@ -1,3 +1,4 @@
+import { useAccountFields, accountSelection, editCompetitions, scopeFields } from "../accountCompetitions";
 import { useEscapeDismiss } from "../escape";
 import { KeyHint, useMatchKeyboard } from "../keyboard";
 import { useEffect, useMemo, useState, useRef } from "react";
@@ -46,7 +47,11 @@ export function MatchesScreen({
   const savedView = useMatchViewPreferences();
   const [competitionAliases, setCompetitionAliases] = useState<string[]>([]);
   useEffect(() => { let active = true; if (competition) loadCompetitions().then(items => { if (active) { const entry = items.find(item => item.name === competition || item.aliases.includes(competition)); setCompetitionAliases(entry ? [entry.name, ...entry.aliases] : []); } }).catch(() => {}); return () => { active = false; }; }, [competition]);
-  const preferences = defaultPreferences;
+  const fields = useAccountFields();
+  const sort = fields.matchGroupSortOrder;
+  const preferences = useMemo(() => ({...defaultPreferences, matchGroupSortOrder:
+    sort === "alphabetical" || sort === "teamScore" || sort === "kickoffThenTeamScore" ? sort : defaultPreferences.matchGroupSortOrder
+  }), [sort]);
   const today = localDate();
   const seed = useInitialSeed();
   const [todayFinished, setTodayFinished] = useState<boolean | undefined>(() =>
@@ -76,10 +81,21 @@ export function MatchesScreen({
       setParams(current => { const next = new URLSearchParams(current); next.set("date", date); return next; }, { replace: true, state: location.state });
     }
   }, [requestedDate, date, setParams]);
+  useEffect(() => {
+    const apply = () => setParams(current => {
+      const next = new URLSearchParams(current), view = readMatchViewPreferences();
+      next.set("scope", view.scope); next.set("highlight", view.highlightEnglishEuropean ? "1" : "0");
+      return next;
+    }, {replace:true});
+    window.addEventListener("account-competitions", apply);
+    return () => window.removeEventListener("account-competitions", apply);
+  }, [setParams]);
   const requestedScope = params.get("scope");
   const scope: MatchScope = requestedScope === "top" || requestedScope === "epl" || requestedScope === "all"
     ? requestedScope : savedView.scope;
-  const dayScope = competition || scope === "all" ? false : scope;
+  const selectedOptions = accountSelection(fields);
+  const dayScope = competition ? false : selectedOptions.length && !selectedOptions.includes("scope:all")
+    ? "view_option=" + selectedOptions.join(",") : scope === "all" ? false : scope;
   const filteredScope = Boolean(dayScope);
   const filter =
     tv ? "tv" : "all";
@@ -258,6 +274,8 @@ export function MatchesScreen({
     if (rail && selected) rail.scrollLeft += selected.getBoundingClientRect().left - rail.getBoundingClientRect().left - (rail.clientWidth - selected.clientWidth) / 2;
   }, [date]);
   const change = (values: Record<string, string>) => {
+    if (values.scope === 'top' || values.scope === 'all' || values.scope === 'epl') editCompetitions(scopeFields(values.scope));
+    if ('highlight' in values) editCompetitions({highlightEnglishEuropeanClubs: values.highlight === '1'});
     if ("scope" in values || "comps" in values || "date" in values) setUndoView(null);
     setParams((current) => {
       const next = new URLSearchParams(current);

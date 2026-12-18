@@ -317,3 +317,14 @@ test("applyTeamShortNamesToApiValue adds Bolton short name from cache data", () 
   assert.equal(transformed.away_team, "Stevenage");
   assert.equal(transformed.away_short_name, undefined);
 });
+
+test("fixture presentation supplies the configured QPR name without a provider short name", () => {
+  const { short_names } = require("./team_short_names.json");
+  const fullName = "Queens Park Rangers";
+  const entry = normalizeTeamShortNameEntry(fullName, short_names[fullName], { source: "filesystem_override" });
+  assert.ok(entry);
+  const lookup = buildResolvedTeamShortNameLookup(new Map(), new Map([[entry.key, entry]]));
+  const fixture = applyTeamShortNamesToApiValue({ home_team: fullName, away_team: "Watford" }, lookup);
+  assert.equal(fixture.home_team, fullName);
+  assert.equal(fixture.home_short_name, "QPR");
+});

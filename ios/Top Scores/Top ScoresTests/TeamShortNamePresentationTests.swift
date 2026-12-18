@@ -17,6 +17,14 @@ struct TeamShortNamePresentationTests {
         )
     }
 
+    @Test func displaysQPRWithOrWithoutProviderShortName() {
+        for providerName: String? in [nil, "QPR"] {
+            #expect(TeamIdentityStore.shared.preferredDisplayShortName(
+                for: "Queens Park Rangers", providerShortName: providerName
+            ) == "QPR")
+        }
+    }
+
     @Test func rejectsMachineAbbreviations() {
         #expect(
             TeamIdentityStore.preferredShortName(

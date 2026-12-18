@@ -1,9 +1,12 @@
+import { clearCompetitionSession } from './accountCompetitions';
 import { useEffect, useRef, useState } from 'react';
 import { readPreferences, savePreferences, type Preferences } from './fantasyData';
 
 export interface Snapshot { preferences: Preferences; revision: number }
 export class SyncError extends Error {
-  constructor(message: string, public status: number, public snapshot?: Snapshot) { super(message); }
+  status: number;
+  snapshot?: Snapshot;
+  constructor(message: string, status: number, snapshot?: Snapshot) { super(message); this.status = status; this.snapshot = snapshot; }
 }
 export async function syncRequest<T>(path: string, body?: unknown, method = 'POST'): Promise<T> {
   const response = await fetch(`/api/fpl-sync/${path}`, { method: body === undefined ? 'GET' : method,
@@ -41,6 +44,14 @@ export function useFantasyPreferences() {
     persist(snapshot.preferences); remember(linked ? snapshot : null);
     blocked.current = false; setConflict(null); setStatus(linked ? 'Connected. Your FPL settings stay in sync.' : 'Imported. Settings are saved on this browser.');
   };
+  const acceptAccount = (snapshot: Snapshot) => {
+    const local = current.current;
+    if ((local.manager || local.rivals.length || local.leagues.length) && !equal(local, snapshot.preferences)) {
+      generation.current++; paused.current = false; blocked.current = true;
+      remember(null); setConnected(true); setConflict(snapshot);
+      setStatus('Choose which FPL settings to keep.');
+    } else accept(snapshot, true);
+  };
   const sync = async () => {
     if (running.current || blocked.current || paused.current || !mounted.current || document.hidden) return;
     const epoch = generation.current;
@@ -65,7 +76,7 @@ export function useFantasyPreferences() {
       if (!mounted.current || epoch !== generation.current) return;
       if (error instanceof SyncError && error.status === 401) {
         if (base.current) setStatus(error.message);
-        remember(null);
+        remember(null); clearCompetitionSession();
       } else if (error instanceof SyncError && error.snapshot) {
         blocked.current = true; setConflict(error.snapshot); setStatus(error.message);
       } else setStatus(base.current ? 'Sync unavailable. Your changes are saved here and will retry automatically.' : 'Unable to check the app connection. Retrying automatically…');
@@ -98,9 +109,9 @@ export function useFantasyPreferences() {
   };
   const disconnect = async () => {
     if (running.current) throw new Error('Please wait for the current sync to finish.');
-    await syncRequest('disconnect', {}); remember(null); blocked.current = false; setConflict(null); setStatus('Disconnected. Your settings remain on this browser.');
+    await syncRequest('disconnect', {}); remember(null); clearCompetitionSession(); blocked.current = false; setConflict(null); setStatus('Disconnected. Your settings remain on this browser.');
   };
   const pause = () => { paused.current = true; generation.current++; };
   const resume = () => { paused.current = false; void sync(); };
-  return { preferences, ready, persist, connected, connectionChecked, status, conflict, sync, accept, resolve, disconnect, pause, resume };
+  return { preferences, ready, persist, connected, connectionChecked, status, conflict, sync, accept, acceptAccount, resolve, disconnect, pause, resume };
 }

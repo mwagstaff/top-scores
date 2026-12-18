@@ -22,6 +22,8 @@ function fixture() {
 
 test('private and scoring XIs fit above the fold and revoked picks disappear', async () => {
   const {preferences, players, deadline, squad} = fixture();
+  [players[8].element_type, players[14].element_type] = [players[14].element_type, players[8].element_type];
+  squad.chip = 'bboost';
   Object.assign(players[0], {inPlay:true, stats:{minutes:67}});
   Object.assign(players[1], {inPlay:true, stats:{minutes:0}});
   let pitch = {manager:1,gw:14,updated:Date.now(),deadline,value:1021,players:[{...players[0],web_name:'Raya'},...players.slice(1)]};
@@ -36,7 +38,7 @@ test('private and scoring XIs fit above the fold and revoked picks disappear', a
     await page.route('**/*',route=>{
       const path = new URL(route.request().url()).pathname;
       if(path==='/fpl') return route.fulfill({contentType:'text/html',body:html});
-      if(path.startsWith('/assets/')) return route.fulfill({path:asset(path.slice(1)).pathname});
+      if(path.startsWith('/assets/') || path.startsWith('/generated-assets/')) return route.fulfill({path:asset(path.slice(1)).pathname});
       if(path==='/api/fpl-sync/state') return route.fulfill({json:{revision:1,preferences}});
       if(path==='/api/fpl-sync/pitch') return route.fulfill({contentType:'application/json',body:JSON.stringify(pitch)});
       if(path==='/api/fpl/entry/1') return route.fulfill({json:squad});
@@ -65,6 +67,19 @@ test('private and scoring XIs fit above the fold and revoked picks disappear', a
         }
         const bounds = await field.evaluate(el=>[el,...el.querySelectorAll('.fpl-player')].map(n=>n.getBoundingClientRect().toJSON()));
         assert.equal(bounds.length,12);
+        const badge = field.getByRole('img', {name:'Bench Boost active this gameweek'});
+        assert.equal(await badge.count(), keeper === 'Kinsky' ? 1 : 0);
+        if (keeper === 'Kinsky') {
+          const rect = await badge.evaluate(async img => { await img.decode(); return img.getBoundingClientRect().toJSON(); });
+          await field.getByRole('button', {name:'About Bench Boost'}).click();
+          const dialog = page.getByRole('dialog', {name:'Bench Boost'});
+          await dialog.getByText('Score points from all 15 players in your squad for one Gameweek.').waitFor();
+          assert.ok((await dialog.locator('img').boundingBox()).width > rect.width);
+          await page.keyboard.press('Escape');
+          assert.equal(await dialog.count(), 0);
+          assert.ok(rect.right <= bounds[0].right && rect.bottom <= bounds[0].bottom);
+          assert.ok(bounds.slice(1).every(card => card.right <= rect.left || card.left >= rect.right || card.bottom <= rect.top), JSON.stringify({rect, overlapping:bounds.slice(1).filter(card => card.right > rect.left && card.left < rect.right && card.bottom > rect.top)}));
+        }
         console.log(width,height,keeper,bounds[0].top,bounds[0].bottom);
         if(process.env.PITCH_SHOTS) await page.screenshot({path:'/tmp/pitch-'+width+'-'+keeper+'.png'});
         const bottom = await page.locator('.main-nav').evaluate(el=>getComputedStyle(el).position==='fixed' ? el.getBoundingClientRect().top : innerHeight);
@@ -72,6 +87,15 @@ test('private and scoring XIs fit above the fold and revoked picks disappear', a
       }
     }
     await page.getByRole('button',{name:'GW14 team'}).click();
+    for (const [code, label] of [['wildcard_2', 'Wildcard'], ['freehit', 'Free Hit'], ['3xc', 'Triple Captain']]) {
+      pitch.chip = code;
+      await page.getByRole('button',{name:'Refresh',exact:true}).click();
+      await field.getByRole('button',{name:'About ' + label}).click();
+      const dialog = page.getByRole('dialog',{name:label});
+      await dialog.locator('img').evaluate(img => img.decode());
+      assert.ok((await dialog.locator('p').innerText()).length > 30);
+      await dialog.getByRole('button',{name:'Close'}).click();
+    }
     pitch=null;
     await page.getByRole('button',{name:'Refresh',exact:true}).click();
     await field.getByText('Kinsky',{exact:true}).waitFor();

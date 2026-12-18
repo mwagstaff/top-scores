@@ -19,6 +19,15 @@ struct TeamDetailsContext: Hashable, Identifiable, Sendable {
         originatingMatch?.matchDetailsID ?? originatingMatch?.id
     }
 
+    func includes(_ match: Match) -> Bool {
+        guard let teamID, !teamID.isEmpty else { return true }
+        func matches(_ id: String?, _ name: String) -> Bool {
+            if let id, !id.isEmpty { return id == teamID }
+            return TeamIdentityStore.shared.matches(name, teamName)
+        }
+        return matches(match.homeTeamId, match.homeTeam) || matches(match.awayTeamId, match.awayTeam)
+    }
+
     var canonicalName: String {
         let canonical = TeamIdentityStore.shared.canonicalName(for: teamName)
         return canonical.isEmpty ? displayName : canonical
@@ -173,6 +182,7 @@ enum TeamDetailsMatchResolver {
     ) -> [Match] {
         let authoritativeMatch = context.originatingMatch
         var merged = matches.filter { match in
+            guard context.includes(match) else { return false }
             guard !match.isFinished, !match.isPostponed else { return false }
             guard let matchDate = match.dateTime ?? match.dateOnly, matchDate >= now else { return false }
             guard let authoritativeMatch else { return true }
@@ -207,6 +217,7 @@ enum TeamDetailsMatchResolver {
     ) -> [Match] {
         let authoritativeMatch = context.originatingMatch
         var merged = matches.filter { match in
+            guard context.includes(match) else { return false }
             guard !match.isPostponed else { return false }
             guard TeamDetailsSeason.contains(match, asOf: now) else { return false }
             guard let authoritativeMatch else { return true }

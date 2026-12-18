@@ -19,6 +19,9 @@
 		E77994E62F4F8AF90063BB9C /* Media.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E77994E42F4F8AF90063BB9C /* Media.xcassets */; };
 		E77994E72F4F8AF90063BB9C /* Media.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E77994E42F4F8AF90063BB9C /* Media.xcassets */; };
 		E7F0A0012F40400100E38737 /* Top Scores Widgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = E7F0A0042F40400100E38737 /* Top Scores Widgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		FB116FC391674491A3947B42 /* team_short_names.json in Resources */ = {isa = PBXBuildFile; fileRef = FB116FC391674491A3947B41 /* team_short_names.json */; };
+		FB116FC391674491A3947B43 /* team_short_names.json in Resources */ = {isa = PBXBuildFile; fileRef = FB116FC391674491A3947B41 /* team_short_names.json */; };
+		FB116FC391674491A3947B44 /* team_short_names.json in Resources */ = {isa = PBXBuildFile; fileRef = FB116FC391674491A3947B41 /* team_short_names.json */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -116,6 +119,7 @@
 		E71A4D122F70A00100E38737 /* team_colors.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = team_colors.json; path = "Top Scores/team_colors.json"; sourceTree = "<group>"; };
 		E77994E42F4F8AF90063BB9C /* Media.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Media.xcassets; sourceTree = "<group>"; };
 		E7F0A0042F40400100E38737 /* Top Scores Widgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "Top Scores Widgets.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
+		FB116FC391674491A3947B41 /* team_short_names.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = team_short_names.json; path = ../../api/team_short_names.json; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -154,6 +158,7 @@
 			path = "Top Scores Widgets";
 			sourceTree = "<group>";
 		};
+		FB116FC391674491A3947B40 /* Shared Team Names */ = {isa = PBXFileSystemSynchronizedRootGroup; path = "Shared Team Names"; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -232,6 +237,8 @@
 			children = (
 				E70D51D72F3C957B00E38737 /* Top Scores */,
 				E77994E42F4F8AF90063BB9C /* Media.xcassets */,
+				FB116FC391674491A3947B40 /* Shared Team Names */,
+				FB116FC391674491A3947B41 /* team_short_names.json */,
 				E71A4D0F2F70A00100E38737 /* bsd_team_logo_assets.json */,
 				E71A4D122F70A00100E38737 /* team_colors.json */,
 				E70D51E52F3C957D00E38737 /* Top ScoresTests */,
@@ -300,6 +307,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				E70D51D72F3C957B00E38737 /* Top Scores */,
+				FB116FC391674491A3947B40 /* Shared Team Names */,
 			);
 			name = "Top Scores";
 			productName = "Top Scores";
@@ -362,6 +370,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				E70D65382F3E413C00E38737 /* Top Scores Watch Watch App */,
+				FB116FC391674491A3947B40 /* Shared Team Names */,
 			);
 			name = "Top Scores Watch Watch App";
 			productName = "Top Scores Watch Watch App";
@@ -424,6 +433,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				E7F0A0052F40400100E38737 /* Top Scores Widgets */,
+				FB116FC391674491A3947B40 /* Shared Team Names */,
 			);
 			name = "Top Scores Widgets";
 			productName = "Top Scores Widgets";
@@ -507,6 +517,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FB116FC391674491A3947B42 /* team_short_names.json in Resources */,
 				E77994E52F4F8AF90063BB9C /* Media.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -529,6 +540,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FB116FC391674491A3947B43 /* team_short_names.json in Resources */,
 				E77994E62F4F8AF90063BB9C /* Media.xcassets in Resources */,
 				E71A4D102F70A00100E38737 /* bsd_team_logo_assets.json in Resources */,
 				E71A4D132F70A00100E38737 /* team_colors.json in Resources */,
@@ -553,6 +565,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FB116FC391674491A3947B44 /* team_short_names.json in Resources */,
 				E77994E72F4F8AF90063BB9C /* Media.xcassets in Resources */,
 				E71A4D112F70A00100E38737 /* bsd_team_logo_assets.json in Resources */,
 			);

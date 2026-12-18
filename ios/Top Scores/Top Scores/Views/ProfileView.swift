@@ -5,6 +5,7 @@ struct ProfileView: View {
     @EnvironmentObject private var fantasyViewModel: FantasyViewModel
     @Environment(\.openURL) private var openURL
 
+    @AppStorage("account.provider") private var accountProvider = ""
     @AppStorage("fantasy.managerEntryID") private var fantasyManagerEntryID = ""
     @AppStorage("fantasy.rivalManagersJSON") private var fantasyRivalsJSON = "[]"
     @AppStorage("fantasy.trackedLeaguesJSON") private var fantasyTrackedLeaguesJSON = "[]"
@@ -27,6 +28,12 @@ struct ProfileView: View {
 
                         ScrollView {
                             LazyVStack(spacing: 12) {
+                                NavigationLink {
+                                    TopScoresAccountView()
+                                } label: {
+                                    profileRow(title: "Top Scores account", subtitle: accountProvider.isEmpty ? "Sync competitions and FPL across your devices." : "Signed in with " + accountProvider.capitalized, systemImage: "person.crop.circle", signedInAvatar: !accountProvider.isEmpty)
+                                }
+
                                 NavigationLink {
                                     PreferencesView(embeddedInNavigation: true)
                                 } label: {
@@ -108,10 +115,17 @@ struct ProfileView: View {
         }
     }
 
-    private func profileRow(title: String, subtitle: String, systemImage: String) -> some View {
+    private func profileRow(title: String, subtitle: String, systemImage: String, signedInAvatar: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.system(size: 20, weight: .semibold))
+            Group {
+                if signedInAvatar {
+                    Image("SignedInAccount")
+                } else {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 20, weight: .semibold))
+                }
+            }
+                .accessibilityHidden(true)
                 .frame(width: 42, height: 42)
                 .foregroundStyle(Color.accentColor)
                 .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))

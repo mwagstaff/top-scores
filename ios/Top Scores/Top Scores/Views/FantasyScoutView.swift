@@ -31,6 +31,8 @@ struct FantasyScoutView: View {
   let base: String
   let manager: Int?
   @Bindable var store: ScoutStore
+  var rivals: [FantasyRivalManager] = []
+  @State private var showingRivals = false
   @State private var performance = false
   @State private var page: String?
 
@@ -57,6 +59,10 @@ struct FantasyScoutView: View {
               }
               ScoutWaitingView(week: week)
             } else {
+              if store.archive == nil {
+                Button("Scout a rival", systemImage: "person.2.fill") { showingRivals = true }
+                  .buttonStyle(.bordered)
+              }
               ScoutBoard(
                 store: store, data: data, archived: store.archive != nil,
                 openSection: { page = $0 }
@@ -87,6 +93,7 @@ struct FantasyScoutView: View {
           }
         }
       }
+      .sheet(isPresented: $showingRivals) { RivalScoutSheet(base: base, rivals: rivals) }
       .navigationDestination(item: $page) { title in
         ScrollView {
           if let current = store.data, current.hasForecast {
@@ -194,6 +201,9 @@ struct ScoutBoard: View {
   @Environment(\.dismiss) private var dismiss
   @State private var detail: ScoutPlayer?
   @State private var searching = false
+  @State private var pickingPlayers = false
+  @State private var excluding = false
+  @State private var selectedPlayers: [Int] = []
   @State private var pendingDetail: ScoutPlayer?
   @State private var editing = false
   @State private var table = false
@@ -233,7 +243,7 @@ struct ScoutBoard: View {
     if !archived, let p = store.advice?.best ?? plan?.best {
       list.append(Choice(id: "Best existing XI", pick: p))
     }
-    if !archived, let row = store.preview { list.append(Choice(id: "With recommendations", pick: row.pick)) }
+    if !archived, let row = store.preview { list.append(Choice(id: "Recommended changes", pick: row.pick)) }
     if let p = plan {
       for (i, item) in p.plans.enumerated() {
         list.append(
@@ -257,7 +267,7 @@ struct ScoutBoard: View {
         }
       } else {
         if archived {
-          pitch
+          pitch.id("scoutPitch")
         } else {
           if let date = stamp(data.deadline) {
             Text("Deadline " + date.formatted(date: .abbreviated, time: .shortened)).font(.footnote)
@@ -314,7 +324,7 @@ struct ScoutBoard: View {
             .foregroundStyle(.secondary)
         }
       }
-    }.id("scoutPitch")
+    }
 
       .onChange(of: store.preferences) { _, _ in store.previewID = nil }
       .sheet(
@@ -365,6 +375,48 @@ struct ScoutBoard: View {
           }.navigationTitle("Find player").toolbar { Button("Close") { searching = false } }
         }
       }
+      .sheet(isPresented: $pickingPlayers) {
+        NavigationStack {
+          VStack(alignment: .leading) {
+            Text(excluding ? "Choose players to leave out of the squad, including the bench." : "Choose players to keep in the 15-player squad.").font(.footnote)
+              .padding(.horizontal)
+            if !selectedPlayers.isEmpty {
+              Text(selectedPlayers.map(name).joined(separator: ", ")).font(.subheadline)
+                .padding(.horizontal)
+            }
+            ScoutSearch(players: data.players.filter { excluding || $0.available || selectedPlayers.contains($0.id) },
+                        selected: selectedPlayers) { player in
+              if selectedPlayers.contains(player.id) { selectedPlayers.removeAll { $0 == player.id } }
+              else { selectedPlayers.append(player.id) }
+            }
+          }
+          .navigationTitle(excluding ? "Exclude players" : "Include players").navigationBarTitleDisplayMode(.inline)
+          .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { pickingPlayers = false } }
+            ToolbarItem(placement: .confirmationAction) {
+              Button("Build squad") {
+                let personalPlan = store.request.team != nil
+                var input = personalPlan ? store.preferences : store.request
+                if excluding {
+                  input.exclude = selectedPlayers
+                  input.locked.removeAll { selectedPlayers.contains($0) }
+                  input.start.removeAll { selectedPlayers.contains($0) }
+                  if let captain = input.captain, selectedPlayers.contains(captain) { input.captain = nil }
+                } else {
+                  input.locked = selectedPlayers
+                  input.exclude.removeAll { selectedPlayers.contains($0) }
+                }
+                if personalPlan {
+                  store.preferences = input
+                  store.previewID = nil
+                } else { store.request = input }
+                store.selection = personalPlan ? "Recommended changes" : "Scout picks"
+                pickingPlayers = false
+              }
+            }
+          }
+        }
+      }
       .sheet(isPresented: $editing) {
         ScoutEditor(
           players: data.players,
@@ -382,8 +434,11 @@ struct ScoutBoard: View {
   private func showPreview(_ id: String) {
     store.previewID = id
     table = false
-    choose("With recommendations")
+    choose("Recommended changes")
     sheet = nil
+  }
+  private var awaitingRecommendation: Bool {
+    store.preview == nil && store.adviceError.isEmpty && (store.advice == nil || store.advice?.pending == true)
   }
   @ViewBuilder private var pitchPanel: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -392,7 +447,7 @@ struct ScoutBoard: View {
           get: {
             if selected.id == "Scout picks" { return "Scout picks" }
             if ["Your team", "Best existing XI"].contains(selected.id) { return "Current team" }
-            return "With recommendations"
+            return "Recommended changes"
           },
           set: { value in
             if value == "Current team" {
@@ -401,14 +456,16 @@ struct ScoutBoard: View {
               } else {
                 choose("Best existing XI")
               }
-            } else if value == "With recommendations" && store.preview == nil {
-              editing = true
+            } else if value == "Recommended changes" && store.preview == nil {
+              if !awaitingRecommendation { editing = true }
             } else {
               choose(value)
             }
           })
         let picker = Picker("Pitch", selection: tab) {
-          ForEach(["Scout picks", "With recommendations", "Current team"], id: \.self) { Text($0) }
+          ForEach(["Scout picks", "Recommended changes", "Current team"], id: \.self) { title in
+            Text(title).disabled(title == "Recommended changes" && awaitingRecommendation)
+          }
         }
         if size.isAccessibilitySize {
           picker.pickerStyle(.menu)
@@ -418,14 +475,14 @@ struct ScoutBoard: View {
             picker.pickerStyle(.menu)
           }
         }
-        if tab.wrappedValue == "Current team" {
-          Button(selected.id == "Your team" ? "Show best XI" : "Show submitted line-up") {
-            choose(selected.id == "Your team" ? "Best existing XI" : "Your team")
-          }
-        }
       }
       pitch
-    }
+      if ["Your team", "Best existing XI"].contains(selected.id) {
+        Button(selected.id == "Your team" ? "Show best XI" : "Show submitted line-up") {
+          choose(selected.id == "Your team" ? "Best existing XI" : "Your team")
+        }
+      }
+    }.id("scoutPitch")
   }
   @ViewBuilder private func transferPlayer(_ id: Int, _ amount: Int, _ direction: String)
     -> some View
@@ -550,7 +607,7 @@ struct ScoutBoard: View {
               if row.id == advice.suggested, let summary = advice.summary, width == .regular {
                 Text(summary).font(.footnote)
               }
-              if selected.id == "With recommendations" || row.id == "0" {
+              if selected.id == "Recommended changes" || row.id == "0" {
                 Text("Captain " + name(row.pick.captain) + " · Vice " + name(row.pick.vice)).font(
                   .footnote)
               }
@@ -575,6 +632,25 @@ struct ScoutBoard: View {
         timingPanel
       } else {
         Text("Add your FPL squad for personalised transfers and chip advice.").font(.footnote)
+      }
+      let input = store.request.team == nil ? store.request : store.preferences
+      adaptiveRow {
+        Button("Include players", systemImage: "person.badge.plus") {
+          selectedPlayers = input.locked
+          excluding = false
+          pickingPlayers = true
+        }
+        Button("Exclude players", systemImage: "person.badge.minus") {
+          selectedPlayers = input.exclude
+          excluding = true
+          pickingPlayers = true
+        }
+      }.buttonStyle(.bordered)
+      if !input.locked.isEmpty {
+        Text("Must include: " + input.locked.map(name).joined(separator: ", ")).font(.footnote)
+      }
+      if !input.exclude.isEmpty {
+        Text("Excluded: " + input.exclude.map(name).joined(separator: ", ")).font(.footnote)
       }
     }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
       .background(.secondary.opacity(0.11), in: RoundedRectangle(cornerRadius: 18))
@@ -958,42 +1034,87 @@ struct ScoutBoard: View {
     }
   }
 }
+func alignScoutRow(_ ids: [Int], previous: [Int]) -> [Int] {
+  let returning = previous.filter(ids.contains)
+  var slots: [Int: Int] = [:]
+  var next = 0
+  for (i, id) in returning.enumerated() {
+    let target = Double(previous.firstIndex(of: id)!) + Double(ids.count - previous.count) / 2
+    let slot = min(ids.count - returning.count + i, max(next, Int(floor(target + 0.5))))
+    slots[slot] = id
+    next = slot + 1
+  }
+  var entering = ids.filter { !returning.contains($0) }.makeIterator()
+  return ids.indices.map { slots[$0] ?? entering.next()! }
+}
+
 private struct ScoutPitch: View {
   let data: ScoutSnapshot
   let choice: Choice
   let players: [Int: ScoutPlayer]
   let table: Bool
   let open: (ScoutPlayer) -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var previous: [[Int]]?
+  @State private var previousTitle = ""
+  private struct Lineup: Equatable {
+    let title: String
+    let rows: [[Int]]
+  }
+  private var lineup: Lineup {
+    Lineup(title: choice.id, rows: (1...4).map { pos in
+      choice.pick.ids.prefix(11).filter { players[$0]?.pos == pos }
+    } + [Array(choice.pick.ids.dropFirst(11))])
+  }
+  private func aligned(_ lineup: Lineup) -> [[Int]] {
+    lineup.rows.enumerated().map { i, row in
+      i == 4 ? row : alignScoutRow(row, previous: previous?[i] ?? [])
+    }
+  }
   @State private var width: CGFloat = 340
   var body: some View {
+    let rows = aligned(lineup)
     VStack(spacing: 10) {
       VStack(spacing: 10) {
-        ForEach(1...4, id: \.self) { pos in
-          row(choice.pick.ids.prefix(11).filter { players[$0]?.pos == pos })
+        ForEach(0..<4, id: \.self) { i in
+          row(rows[i], previous: previous?[i])
         }
       }.padding(6).background { if !table { FantasyPitchBackground() } }.clipShape(
         RoundedRectangle(cornerRadius: 14))
       VStack(spacing: 6) {
         Text("Bench").font(.subheadline.bold())
-        row(Array(choice.pick.ids.suffix(4)))
+        row(rows[4], previous: previous?[4])
       }.padding(6).background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+      if let previous {
+        let changed = rows.indices.contains { i in rows[i].contains { !previous[i].contains($0) } }
+        if changed {
+          Label("Changed since " + previousTitle, systemImage: "sparkle")
+            .font(.caption.bold()).foregroundStyle(.yellow)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+      }
+    }.onChange(of: lineup) { old, new in
+      if old.title != new.title {
+        previousTitle = ["Your team", "Best existing XI"].contains(old.title) ? "Current team" : old.title
+        previous = aligned(old)
+      }
     }.frame(maxWidth: .infinity).onGeometryChange(for: CGFloat.self) {
       $0.size.width
     } action: {
       width = $0
     }
   }
-  func row(_ ids: [Int]) -> some View {
+  func row(_ ids: [Int], previous: [Int]?) -> some View {
     let layout = table ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 4))
     let cardWidth = min(
       84, max(40, (width - 12 - CGFloat(ids.count - 1) * 4) / CGFloat(max(ids.count, 1))))
     return layout {
       ForEach(ids, id: \.self) { id in
-        if let p = players[id] { card(p, width: cardWidth) }
+        if let p = players[id] { card(p, width: cardWidth, changed: previous?.contains(id) == false) }
       }
     }.frame(maxWidth: .infinity)
   }
-  func card(_ p: ScoutPlayer, width: CGFloat) -> some View {
+  func card(_ p: ScoutPlayer, width: CGFloat, changed: Bool) -> some View {
     let pick = choice.pick
     let role = p.id == pick.captain ? "C" : p.id == pick.vice ? "VC" : ""
     let gw = data.weeks[choice.week]
@@ -1040,8 +1161,23 @@ private struct ScoutPitch: View {
           if !actual.isEmpty { Text(actual).font(.caption2) }
         }
       }
-    }.buttonStyle(.plain).accessibilityLabel(
-      [p.full, p.club, role, opponent, points + " projected points", actual, transfer].filter {
+    }.buttonStyle(.plain)
+    .overlay {
+      if changed {
+        RoundedRectangle(cornerRadius: 10)
+          .stroke(LinearGradient(colors: [.yellow, .orange], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 2)
+          .shadow(color: .orange.opacity(0.6), radius: 4)
+      }
+    }
+    .overlay(alignment: .trailing) {
+      if changed {
+        Image(systemName: "sparkle").font(.caption2.bold()).foregroundStyle(.black)
+          .padding(3).background(.yellow, in: Circle()).offset(x: 2, y: -3)
+      }
+    }
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.35), value: changed)
+    .accessibilityLabel(
+      [changed ? "Changed since previous view" : "", p.full, p.club, role, opponent, points + " projected points", actual, transfer].filter {
         !$0.isEmpty
       }.joined(separator: ", "))
   }
@@ -1049,6 +1185,7 @@ private struct ScoutPitch: View {
 
 private struct ScoutSearch: View {
   let players: [ScoutPlayer]
+  var selected: [Int]? = nil
   let choose: (ScoutPlayer) -> Void
   @State private var query = ""
   var body: some View {
@@ -1061,12 +1198,18 @@ private struct ScoutSearch: View {
       Button {
         choose(p)
       } label: {
-        VStack(alignment: .leading) {
-          Text(p.full)
-          Text(p.club + " · " + price(p.price) + " · " + pts(p.weekly[0].points) + " pts").font(
-            .caption)
+        HStack {
+          VStack(alignment: .leading) {
+            Text(p.full)
+            Text(p.club + " · " + price(p.price) + " · " + pts(p.weekly[0].points) + " pts")
+              .font(.caption)
+          }
+          if selected?.contains(p.id) == true {
+            Spacer()
+            Image(systemName: "checkmark")
+          }
         }
-      }
+      }.accessibilityAddTraits(selected?.contains(p.id) == true ? .isSelected : [])
     }.searchable(text: $query, prompt: "Player or club")
   }
 }
@@ -1444,5 +1587,97 @@ private struct ScoutAmount: View {
           value = nil
         }
       }
+  }
+}
+
+private struct RivalScoutSheet: View {
+  let base: String
+  let rivals: [FantasyRivalManager]
+  @Environment(\.dismiss) private var dismiss
+  @State private var selection: Int
+  @State private var manualID = ""
+  @State private var free = 1
+  @State private var request: Request?
+  @State private var result: Recommendation?
+  @State private var error = ""
+
+  private struct Request: Equatable {
+    let id: Int
+    let free: Int
+    let attempt = UUID()
+  }
+  private nonisolated struct Recommendation: Decodable {
+    let week: Int
+    let action, captaincy, projection, assumptions: String
+    let moves: [String]
+  }
+
+  init(base: String, rivals: [FantasyRivalManager]) {
+    self.base = base
+    self.rivals = rivals
+    _selection = State(initialValue: rivals.first?.entryID ?? 0)
+  }
+
+  private var teamID: Int? {
+    if selection != 0 { return selection }
+    guard manualID.range(of: #"^[1-9][0-9]{0,8}$"#, options: .regularExpression) != nil else { return nil }
+    return Int(manualID)
+  }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          Picker("Team", selection: $selection) {
+            ForEach(rivals) { rival in
+              Text(rival.teamName + " · " + String(rival.entryID)).tag(rival.entryID)
+            }
+            Text("Enter an FPL team ID").tag(0)
+          }
+          if selection == 0 { TextField("FPL team ID", text: $manualID).keyboardType(.numberPad) }
+          Stepper("Assumed free transfers · \(free)", value: $free, in: 0...5)
+          Button("Get recommendations") {
+            if let teamID {
+              error = ""
+              result = nil
+              request = Request(id: teamID, free: free)
+            }
+          }.disabled(teamID == nil)
+        }
+        if let request {
+          if let result {
+            let title = "FPL Scout · Team \(request.id) · GW\(result.week)"
+            Section(title) {
+              Text(result.action).font(.headline)
+              ForEach(result.moves, id: \.self) { Text($0) }
+              Text(result.captaincy)
+              Text(result.projection)
+              Text(result.assumptions).font(.footnote).foregroundStyle(.secondary)
+              ShareLink(item: ([title, result.action] + result.moves + [result.captaincy, result.projection, result.assumptions]).joined(separator: "\n")) {
+                Label("Share recommendations", systemImage: "square.and.arrow.up")
+              }
+            }
+          } else if !error.isEmpty {
+            Text(error)
+          } else {
+            ProgressView("Scouting team \(request.id)…")
+          }
+        }
+      }.navigationTitle("Scout a rival")
+        .toolbar { Button("Close") { dismiss() } }
+        .onChange(of: selection) { request = nil }
+        .onChange(of: manualID) { request = nil }
+        .onChange(of: free) { request = nil }
+        .task(id: request) {
+          guard let current = request else { return }
+          do {
+            let recommendation: Recommendation = try await ScoutAPI.fetch(base, "/rival/\(current.id)/\(current.free)")
+            try Task.checkCancellation()
+            if current == request { result = recommendation }
+          } catch {
+            if !Task.isCancelled && current == request { self.error = error.localizedDescription }
+          }
+        }
+    }
   }
 }

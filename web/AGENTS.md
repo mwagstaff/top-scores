@@ -12,3 +12,7 @@ Follow its service registration, host/service labels, active monitoring deployme
 and end-to-end delivery checks. Pushover-only notifications do not reach AIOps.
 Review recovery permissions separately; adding an alert does not authorize new
 automatic recovery actions. Update the service runbook when alert behaviour changes.
+
+## Sky working copies
+
+Create temporary copies of the deployed website with `~/dev/top-scores-web/scripts/create-working-copy.sh`. It prints the new directory and excludes runtime logs and installed dependencies.

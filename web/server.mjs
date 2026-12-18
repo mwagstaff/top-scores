@@ -192,7 +192,7 @@ app.use(
       );
 
       const cancellation = new AbortController();
-      if (suffix === "fantasy/scout/plan") res.once("close", () => cancellation.abort());
+      if (suffix === "fantasy/scout/plan" || suffix.startsWith("fantasy/scout/rival/")) res.once("close", () => cancellation.abort());
       const upstream = await fetchApiWithRetry(target, {
         signal: cancellation.signal,
         method: req.method,

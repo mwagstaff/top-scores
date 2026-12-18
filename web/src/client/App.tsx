@@ -1,6 +1,7 @@
 import { Navigate, useMatch, useLocation, Route, Routes } from "react-router-dom";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { useFantasyPreferences } from "./fantasySync";
+import { AccountPage, useAccountCompetitions } from "./account";
 import { KeyboardNavigation } from "./keyboard";
 import { AppShell } from "./components/AppShell";
 import { MatchesScreen } from "./components/MatchesScreen";
@@ -38,8 +39,7 @@ function FixturesRedirect() {
 }
 
 // Keep one sync session and the current plan alive across FPL navigation.
-function FantasyWorkspace({ FantasyScreen, ScoutScreen }: Pick<Pages, "FantasyScreen" | "ScoutScreen">) {
-  const sync = useFantasyPreferences();
+function FantasyWorkspace({ FantasyScreen, ScoutScreen, sync }: Pick<Pages, "FantasyScreen" | "ScoutScreen"> & { sync: ReturnType<typeof useFantasyPreferences> }) {
   const active = !!useMatch("/fpl/scout");
   const [warm, setWarm] = useState(false);
   useEffect(() => setWarm(true), []);
@@ -53,7 +53,9 @@ function FantasyWorkspace({ FantasyScreen, ScoutScreen }: Pick<Pages, "FantasySc
 
 export default function App({ pages = defaultPages }: { pages?: Pages }) {
   const { MatchPage, CompetitionPage, TablesScreen, TeamPage } = pages;
-  const fantasy = <FantasyWorkspace FantasyScreen={pages.FantasyScreen} ScoutScreen={pages.ScoutScreen} />;
+  useAccountCompetitions();
+  const sync = useFantasyPreferences();
+  const fantasy = <FantasyWorkspace sync={sync} FantasyScreen={pages.FantasyScreen} ScoutScreen={pages.ScoutScreen} />;
   return (
     <KeyboardNavigation><AppShell>
       <Suspense
@@ -74,6 +76,7 @@ export default function App({ pages = defaultPages }: { pages?: Pages }) {
           <Route path="/fpl" element={fantasy} />
           <Route path="/fpl/scout" element={fantasy} />
           <Route path="/fpl/settings" element={fantasy} />
+          <Route path="/account" element={<AccountPage sync={sync} />} />
           <Route path="/tables" element={<TablesScreen />} />
           <Route
             path="*"

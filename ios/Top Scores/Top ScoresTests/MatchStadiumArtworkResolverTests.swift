@@ -56,6 +56,8 @@ struct MatchStadiumArtworkResolverTests {
         let match = makeMatch(homeTeamID: "57", lightContext: "day", venueID: "42")
 
         #expect(resolver.remoteAsset(for: match, catalog: catalog)?.id == "watford-day")
+        #expect(resolver.remoteTeamHeroAssets(teamID: "398", teamName: "Watford", catalog: catalog).isEmpty)
+        #expect(!resolver.remoteTeamHeroAssets(teamID: nil, teamName: "Watford", catalog: catalog).isEmpty)
     }
 
     @Test func remoteMatchArtworkUsesHomeTeamOnlyThenGenericFallback() {

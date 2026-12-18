@@ -8054,7 +8054,9 @@ function normalizeTeamShortNameKey(value) {
 
 function normalizeTeamShortNameEntry(name, shortName, options = {}) {
   const resolvedName = String(name || "").trim();
-  const resolvedShortName = normalizeTeamDisplayShortName(shortName, resolvedName);
+  const resolvedShortName = normalizeTeamDisplayShortName(shortName, resolvedName, {
+    configured: options.source === "filesystem_override",
+  });
   const key = normalizeTeamShortNameKey(resolvedName);
   const shortKey = normalizeTeamShortNameKey(resolvedShortName);
   if (!key || !resolvedShortName || !shortKey || key === shortKey) {
@@ -8410,22 +8412,10 @@ function applyTeamShortNamesToApiValue(value, lookup = null) {
   );
   const fullHomeTeam = snakeHomeTeam || camelHomeTeam;
   const fullAwayTeam = snakeAwayTeam || camelAwayTeam;
-  const snakeHomeShortName = normalizeTeamDisplayShortName(
-    resolvedHomeShortName || output.home_short_name,
-    fullHomeTeam
-  );
-  const snakeAwayShortName = normalizeTeamDisplayShortName(
-    resolvedAwayShortName || output.away_short_name,
-    fullAwayTeam
-  );
-  const camelHomeShortName = normalizeTeamDisplayShortName(
-    resolvedHomeShortName || output.homeShortName,
-    fullHomeTeam
-  );
-  const camelAwayShortName = normalizeTeamDisplayShortName(
-    resolvedAwayShortName || output.awayShortName,
-    fullAwayTeam
-  );
+  const snakeHomeShortName = resolvedHomeShortName || normalizeTeamDisplayShortName(output.home_short_name, fullHomeTeam);
+  const snakeAwayShortName = resolvedAwayShortName || normalizeTeamDisplayShortName(output.away_short_name, fullAwayTeam);
+  const camelHomeShortName = resolvedHomeShortName || normalizeTeamDisplayShortName(output.homeShortName, fullHomeTeam);
+  const camelAwayShortName = resolvedAwayShortName || normalizeTeamDisplayShortName(output.awayShortName, fullAwayTeam);
 
   if (snakeHomeTeam) {
     if (snakeHomeShortName && snakeHomeShortName !== snakeHomeTeam) {
@@ -14037,6 +14027,7 @@ function buildFixtureCalendar(matches, options = {}) {
       homeNations: true,
       majorTournaments: true,
       premierLeagueTeams,
+      isPremierLeagueTeam: options.isPremierLeagueTeam,
     });
     day.match_count += 1;
     day.has_unfinished = day.has_unfinished || isUnfinished;
@@ -16454,8 +16445,12 @@ function teamMatchesPremierLeague(teamName, premierLeagueTeams) {
   return premierLeagueTeams.some((candidate) => candidate && teamNamesEquivalent(teamName, candidate));
 }
 
-function matchIncludesPremierLeagueTeam(match, premierLeagueTeams) {
+function matchIncludesPremierLeagueTeam(match, premierLeagueTeams, isPremierLeagueTeam) {
   if (!match) return false;
+  if (isPremierLeagueTeam) {
+    return isPremierLeagueTeam(match.home_team, match.home_team_id) ||
+      isPremierLeagueTeam(match.away_team, match.away_team_id);
+  }
   return (
     teamMatchesPremierLeague(match.home_team, premierLeagueTeams) ||
     teamMatchesPremierLeague(match.away_team, premierLeagueTeams)
@@ -16513,7 +16508,7 @@ function matchPassesCategoryFilters(match, options = {}) {
     predicates.push((candidate) =>
       options.premierLeagueTeamIDs instanceof Set
         ? matchHasBSDTeam(candidate, options.premierLeagueTeamIDs)
-        : matchIncludesPremierLeagueTeam(candidate, options.premierLeagueTeams)
+        : matchIncludesPremierLeagueTeam(candidate, options.premierLeagueTeams, options.isPremierLeagueTeam)
     );
   }
   if (options.majorUefa) {
@@ -16683,14 +16678,9 @@ function fixtureViewTeamMatches(
     return Boolean(selectedID && selectedID === bsdTeamID(sourceTeamID));
   }
   const catalogEntry = teamCatalogByID instanceof Map ? teamCatalogByID.get(teamID) : null;
-  if (
-    catalogEntry &&
-    sourceTeamID !== undefined &&
-    sourceTeamID !== null &&
-    Array.isArray(catalogEntry.source_team_ids) &&
-    catalogEntry.source_team_ids.includes(String(sourceTeamID))
-  ) {
-    return true;
+  const sourceID = bsdTeamID(sourceTeamID);
+  if (sourceID && catalogEntry?.source_team_ids?.length) {
+    return catalogEntry.source_team_ids.some(id => bsdTeamID(id) === sourceID);
   }
 
   const aliases = catalogEntry
@@ -16740,16 +16730,17 @@ function buildFixtureViewFilterContext(options = {}) {
   const clubEloIndex = buildClubEloCandidateIndex(clubEloTeams);
   const clubEloMatchByNormalizedName = new Map();
   const teamCatalogSnapshot = options.teamCatalogSnapshot || currentTeamCatalogSnapshot();
-  const catalogPremierLeagueTeams = teamCatalogSnapshot.teams
-    .filter((team) =>
-      Array.isArray(team.competition_ids) &&
-      team.competition_ids.includes(TOP_TEAMS_PREMIER_LEAGUE_ID)
-    )
-    .flatMap((team) => [team.name, ...(Array.isArray(team.aliases) ? team.aliases : [])])
-    .filter(Boolean);
-  const resolvedPremierLeagueTeams = [
-    ...premierLeagueTeams,
-    ...catalogPremierLeagueTeams,
+  const roster = teamCatalogSnapshot.teams.filter(team =>
+    team.competition_ids?.includes(TOP_TEAMS_PREMIER_LEAGUE_ID)
+  );
+  const rosterIDs = new Set(roster.flatMap(team => team.source_team_ids || []).map(bsdTeamID).filter(Boolean));
+  const rosterNames = team => [team.name, ...(team.aliases || [])].filter(Boolean);
+  const catalogNames = roster.flatMap(rosterNames);
+  const resolvedPremierLeagueTeams = [...premierLeagueTeams, ...catalogNames];
+  // Keep name fallback for roster entries that have not acquired a BSD ID yet.
+  const unboundNames = [
+    ...roster.filter(team => !team.source_team_ids?.length).flatMap(rosterNames),
+    ...premierLeagueTeams.filter(name => !teamMatchesPremierLeague(name, catalogNames)),
   ];
   const clubEloTeamForName = clubEloIndex.bsd || ((teamName) => {
     const normalizedName = normalizeFilterTeamName(teamName);
@@ -16772,7 +16763,12 @@ function buildFixtureViewFilterContext(options = {}) {
     manualMappings,
     isPremierLeagueTeam:
       options.isPremierLeagueTeam ||
-      ((teamName) => teamMatchesPremierLeague(teamName, resolvedPremierLeagueTeams)),
+      ((teamName, sourceID) => {
+        const id = bsdTeamID(sourceID);
+        return id
+          ? rosterIDs.has(id) || teamMatchesPremierLeague(teamName, unboundNames)
+          : teamMatchesPremierLeague(teamName, resolvedPremierLeagueTeams);
+      }),
     isTopClub: options.isTopClub || ((name, id) => clubEloRowIsTopTeam(clubEloTeamForName(name, id))),
     clubEloTeamForName,
     isTopTeamsMajorClub:
@@ -16851,7 +16847,12 @@ function buildResolvedTopTeamsPreset() {
     const key = topTeamsIdentityKey(canonicalName, manualMappings);
     if (!key) return;
     const displayKey = normalizeTeamIdentityName(canonicalName);
-    const existing = target.get(key) || {
+    // Manual name mappings can group distinct BSD clubs (e.g. Oxford City and United).
+    const prior = target.get(key);
+    const separate = prior?.source_team_ids.size && options.sourceTeamIDs?.length &&
+      !options.sourceTeamIDs.some(id => prior.source_team_ids.has(String(id)));
+    const storageKey = separate ? `bsd:${options.sourceTeamIDs[0]}` : key;
+    const existing = target.get(storageKey) || {
       id: String(options.id || key.replace(/[^a-z0-9]+/g, "-")).replace(/^-+|-+$/g, ""),
       name: canonicalName,
       aliases: new Set(),
@@ -16877,7 +16878,7 @@ function buildResolvedTopTeamsPreset() {
     if (options.elo != null && Number.isFinite(elo)) existing.elo = elo;
     const countryCode = String(options.countryCode || "").trim().toUpperCase();
     if (countryCode) existing.country_code = countryCode;
-    target.set(key, existing);
+    target.set(storageKey, existing);
   };
 
   const addConfiguredTeams = (target, entries) => {
@@ -16894,7 +16895,7 @@ function buildResolvedTopTeamsPreset() {
   teamCatalogSnapshot.teams.forEach((team) => {
     const names = [team.name, ...(Array.isArray(team.aliases) ? team.aliases : [])];
     const isUnconditional = names.some((name) =>
-      context.isPremierLeagueTeam(name) ||
+      context.isPremierLeagueTeam(name, team.source_team_ids?.[0]) ||
       configuredTopTeamsTeamMatches(name, DEFAULT_TOP_TEAMS_CONFIG.international_teams) ||
       configuredTopTeamsTeamMatches(name, DEFAULT_TOP_TEAMS_CONFIG.always_include_teams)
     );
@@ -17067,6 +17068,7 @@ function matchesVisibleForScoresPreferences(matches, preferences = {}, options =
       homeNations: preferences.homeNationsFilterEnabled === true,
       majorTournaments: preferences.majorTournamentsFilterEnabled === true,
       premierLeagueTeams,
+      isPremierLeagueTeam: fixtureViewContext.isPremierLeagueTeam,
     });
   });
 }
@@ -25277,7 +25279,7 @@ app.get(`${API_PREFIX}/matches`, async (req, res) => {
 
     if (!payload) {
       stageStartedAtMs = Date.now();
-      const fixtureViewContext = fixtureViewOptions.length > 0
+      const fixtureViewContext = eplOnly || fixtureViewOptions.length > 0
         ? currentFixtureViewFilterContext()
         : null;
       const cachedListPayload = await getCachedCanonicalPublicMatchListPayloads(canonicalListOptions);
@@ -25315,7 +25317,7 @@ app.get(`${API_PREFIX}/matches`, async (req, res) => {
             majorUefa,
             homeNations,
             majorTournaments,
-            premierLeagueTeams: premierLeagueDataset.items,
+            isPremierLeagueTeam: fixtureViewContext?.isPremierLeagueTeam,
           })
         );
         timings.category_filter_ms = Date.now() - stageStartedAtMs;
@@ -25491,9 +25493,7 @@ app.get(`${API_PREFIX}/matches/calendar`, async (req, res) => {
     const fixtureViewOptions = normalizeListParam(req.query.view_option);
     const includePostponed = isTruthyParam(req.query.include_postponed);
     const manualMappings = loadClubEloManualMappings();
-    const fixtureViewContext = fixtureViewOptions.length > 0
-      ? currentFixtureViewFilterContext()
-      : null;
+    const fixtureViewContext = currentFixtureViewFilterContext();
     const deletedMatchIdSet = cachedDeletedMatchIds;
     const displayTimeZone = requestedMatchTimeZone(req.query.time_zone);
     const publicMatches = await getCachedCanonicalPublicMatchListPayloads(canonicalListOptions);
@@ -25518,9 +25518,8 @@ app.get(`${API_PREFIX}/matches/calendar`, async (req, res) => {
         matchPassesFixtureViewOptions(match, fixtureViewOptions, fixtureViewContext)
       );
     const localized = localizeMatchPayloads(filtered, displayTimeZone);
-    const premierLeagueDataset = currentPremierLeagueTeamsDatasetSnapshot();
     const days = buildFixtureCalendar(localized, {
-      premierLeagueTeams: premierLeagueDataset.items,
+      isPremierLeagueTeam: fixtureViewContext.isPremierLeagueTeam,
       includePostponed,
     });
 

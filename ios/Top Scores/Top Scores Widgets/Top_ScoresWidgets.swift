@@ -20,6 +20,7 @@ private func formattedExtraTimeMinuteStatus(_ value: String) -> String? {
 
 private enum WidgetTeamDisplayNamePolicy {
     static func displayName(fullName: String, shortName: String?) -> String {
+        if let configured = ConfiguredTeamShortNames.name(for: fullName) { return configured }
         let trimmedFullName = normalizeUnitedSuffix(
             fullName.trimmingCharacters(in: .whitespacesAndNewlines)
         )

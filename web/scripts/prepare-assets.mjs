@@ -68,6 +68,9 @@ if (hasSourceAssets()) {
 
   await copyAppIcons(tempAppIconPath, tempFaviconPath, tempAppleTouchIconPath);
   copyFplLion(tempFplLionPath);
+  for (const name of ["FPLWildcardBadge", "FPLFreeHitBadge", "FPLBenchBoostBadge", "FPLTripleCaptainBadge"]) {
+    fs.copyFileSync(path.join(mediaAssetsRoot, name + ".imageset", name + "@3x.png"), path.join(tempRoot, name + ".png"));
+  }
   const teamEntries = await copyTeamLogos(tempTeamLogosRoot);
   await copyTvLogos(tempTvLogosRoot);
 

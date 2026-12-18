@@ -1,4 +1,4 @@
-function normalizeTeamDisplayShortName(shortNameValue, fullNameValue) {
+function normalizeTeamDisplayShortName(shortNameValue, fullNameValue, { configured = false } = {}) {
   const fullName = String(fullNameValue || "").trim();
   let shortName = String(shortNameValue || "").trim();
   if (!shortName || !fullName || shortName.localeCompare(fullName, undefined, { sensitivity: "accent" }) === 0) {
@@ -13,7 +13,7 @@ function normalizeTeamDisplayShortName(shortNameValue, fullNameValue) {
     const firstFullNameToken = fullName.match(/[\p{L}\p{N}]+/u)?.[0] || "";
     const isLeadingName = firstFullNameToken.toUpperCase() === shortName;
     const isClubDesignator = /^(?:AFC|FC|CF|SC)$/.test(shortName);
-    if (!isLeadingName || isClubDesignator) {
+    if ((!isLeadingName && !configured) || isClubDesignator) {
       return null;
     }
   }

@@ -2,7 +2,7 @@
 
 Asset: `Media.xcassets/FPLTripleCaptainBadge.imageset/FPLTripleCaptainBadge@3x.png`
 
-Created with the built-in ImageGen tool using the existing `FPLWildcardBadge@3x.png` as a reference. The transparent PNG is bundled at 360 × 360 pixels (3×); the standings use a 20–22 point width and the squad header uses 92 points. VoiceOver announces “Triple Captain active this gameweek”.
+Created with the built-in ImageGen tool using the existing `FPLWildcardBadge@3x.png` as a reference. The transparent PNG is bundled at 360 × 360 pixels (3×); the standings use a 20–22 point width and the bottom-right pitch badge uses 96 points (76 in compact layouts). VoiceOver announces “Triple Captain active this gameweek”.
 
 ## Generation prompt
 

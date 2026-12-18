@@ -143,3 +143,23 @@ Run `npm test`, `npm run check`, `npm run build` in `web`; run
 cover importing, both sync directions, existing settings, revocation and narrow
 layouts. Website deployment does not distribute the iOS changes: ship an app
 update separately. Do not install on physical devices without explicit consent.
+
+## Top Scores accounts
+
+The Account page and the iOS Profile screen offer Google and Apple. Use the same provider on each device. The provider's verified subject identifies the account. A new account takes its initial FPL setup from the device signing in. When an existing setup differs, the client offers a choice. Signing out revokes the current device and keeps its local settings. Account deletion requires a fresh sign-in and removes the shared space and its devices.
+
+Competition selections, favourites, notification competition rules and shared display flags are stored alongside the account. Each client uploads changed fields, with local defaults used only for fields the server has never received. The website requests the app's competition, team and preset filters through the matches API. Active clients check every 15 seconds. On first sync, differing competition preferences require a choice between the device and account. Private pitch and Scout sharing defaults on for signed-in browsers and can be disabled in the iOS account screen. The phone publishes during FPL refreshes. QR-only browsers still require their own grant. FPL login credentials stay on the phone.
+
+The website service reads the following settings from its environment or its ignored `.env.local` file. Environment variables take precedence.
+
+| Setting | Value |
+| --- | --- |
+| TOP_SCORES_GOOGLE_ID | Web OAuth client ID from the dedicated Top Scores Google Cloud project |
+| TOP_SCORES_GOOGLE_SECRET | That client's secret |
+| TOP_SCORES_APPLE_ID | Services ID associated with the production Top Scores app |
+| TOP_SCORES_APPLE_BUNDLE_ID | topscores.dev.skynolimit |
+| TOP_SCORES_APPLE_TEAM | SJ8X4DLAN9 |
+| TOP_SCORES_APPLE_KEY_ID | Identifier for the Sign in with Apple key |
+| TOP_SCORES_APPLE_KEY_FILE | Absolute path to the protected Apple private key on the website host |
+
+Register the Google redirect URL `https://top-scores.com/account/callback/google`. Register `top-scores.com` and `https://top-scores.com/account/callback/apple` with Apple. Both website origins return users to their starting origin. The iOS Google flow uses the system authentication browser. Apple on iOS uses native Sign in with Apple and validates the app bundle audience. Account deletion uses a fresh browser authorization, including Apple grant revocation. Pending authorizations last ten minutes and expire when the single website process restarts. The SQLite store and its backups now contain persistent accounts.

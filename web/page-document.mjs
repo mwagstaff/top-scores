@@ -256,6 +256,9 @@ export function createPageRenderer(
       }
       description = "Your published FPL squad, live points, rivals, leagues and player analysis on Top Scores.";
       content = "<h1>Fantasy Premier League</h1><p>Follow your team using your public manager ID.</p>";
+    } else if (url.pathname === "/account") {
+      title = "Account";
+      content = "<h1>Top Scores account</h1>";
     } else if (url.pathname === "/tables") {
       title = "League tables";
       content = "<h1>League tables</h1><p>Standings and live positions.</p>";

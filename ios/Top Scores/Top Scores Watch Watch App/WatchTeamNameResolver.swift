@@ -55,6 +55,7 @@ final class WatchTeamNameResolver {
     }
 
     func displayName(for fullName: String, providerShortName: String?) -> String {
+        if let configured = ConfiguredTeamShortNames.name(for: fullName) { return configured }
         if let providerName = Self.displayShortName(providerShortName, for: fullName) {
             return providerName
         }

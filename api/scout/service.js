@@ -389,25 +389,21 @@ function createScout({ updating = () => false, source, fetchBootstrap, fetchFixt
         return p;
       }),
     );
-    app.post(
-      base + "/plan",
-      route(async (req, res) => {
-        const data = latest(),
-          options = req.body;
-        if (!options || options.revision !== data.revision)
-          throw problem(409, "Scout has updated. Refresh your picks.");
-        const id = hash(options),
-          cached = cache.get(id);
-        if (cached && cached.until > Date.now()) return cached.value;
-        const controller = new AbortController();
-        res.once("close", () => controller.abort());
-        const value = await workers.run({ data, options }, controller.signal);
-        if (latest().revision !== data.revision) throw problem(409, "Scout has updated. Refresh your picks.");
-        if (cache.size >= 64) cache.delete(cache.keys().next().value);
-        cache.set(id, { value, until: Date.now() + 5 * minute });
-        return value;
-      }),
-    );
+    async function calculate(data, options, res) {
+      if (!options || options.revision !== data.revision)
+        throw problem(409, "Scout has updated. Refresh your picks.");
+      const id = hash(options),
+        cached = cache.get(id);
+      if (cached && cached.until > Date.now()) return cached.value;
+      const controller = new AbortController();
+      res.once("close", () => controller.abort());
+      const value = await workers.run({ data, options }, controller.signal);
+      if (latest().revision !== data.revision) throw problem(409, "Scout has updated. Refresh your picks.");
+      if (cache.size >= 64) cache.delete(cache.keys().next().value);
+      cache.set(id, { value, until: Date.now() + 5 * minute });
+      return value;
+    }
+    app.post(base + "/plan", route((req, res) => calculate(latest(), req.body, res)));
     app.get(
       base + "/history",
       route(async (req) => {
@@ -456,48 +452,81 @@ function createScout({ updating = () => false, source, fetchBootstrap, fetchFixt
     );
     // Only published gameweek picks are available here. Private team input
     // travels in POST bodies and never enters these routes or public storage.
-    app.get(
-      base + "/manager/:id",
-      route(async (req) => {
-        const id = req.params.id;
-        if (!/^[1-9]\d{0,8}$/.test(id)) throw problem(400, "Invalid manager.");
-        const b = latestInput.bootstrap || source().bootstrap,
-          gw = b?.events.filter((e) => Date.parse(e.deadline_time) <= Date.now()).at(-1)?.id;
-        const history = await read("entry/" + id + "/history/");
-        const scores = Object.fromEntries(
-          (history.current || []).map((r) => [r.event, r.points - (r.event_transfers_cost || 0)]),
-        );
-        if (!gw) return { scores };
-        let picks;
-        try {
-          picks = await read("entry/" + id + "/event/" + gw + "/picks/");
-        } catch (error) {
-          if (error.code === "FPL_GAME_UPDATING") throw error;
-          return { scores };
-        }
-        const order = new Map(picks.picks.map((p) => [p.element, p.position]));
-        for (const sub of picks.automatic_subs || []) {
-          const pos = order.get(sub.element_in);
-          order.set(sub.element_in, order.get(sub.element_out));
-          order.set(sub.element_out, pos);
-        }
-        const ids = [...order.keys()].sort((a, b) => order.get(a) - order.get(b));
-        return {
-          scores,
-          gw,
-          team: {
-            ids,
-            captain: picks.picks.find((p) => p.is_captain)?.element,
-            vice: picks.picks.find((p) => p.is_vice_captain)?.element,
-            bank: picks.entry_history?.bank ?? null,
-            free: null,
-            sell: {},
-            chips: [],
-            previousFreeHit: picks.active_chip === "freehit",
-          },
-        };
-      }),
-    );
+    function latestPublishedWeek(id) {
+      if (!/^[1-9]\d{0,8}$/.test(id)) throw problem(400, "Invalid manager.");
+      const bootstrap = latestInput.bootstrap || source().bootstrap;
+      return bootstrap?.events.filter(e => Date.parse(e.deadline_time) <= Date.now()).at(-1)?.id;
+    }
+    async function publishedTeam(id, gw) {
+      if (!gw) return;
+      let picks;
+      try {
+        picks = await read("entry/" + id + "/event/" + gw + "/picks/");
+      } catch (error) {
+        if (error.code === "FPL_GAME_UPDATING") throw error;
+        return;
+      }
+      const order = new Map(picks.picks.map((p) => [p.element, p.position]));
+      for (const sub of picks.automatic_subs || []) {
+        const pos = order.get(sub.element_in);
+        order.set(sub.element_in, order.get(sub.element_out));
+        order.set(sub.element_out, pos);
+      }
+      const ids = [...order.keys()].sort((a, b) => order.get(a) - order.get(b));
+      return {
+        ids,
+        captain: picks.picks.find((p) => p.is_captain)?.element,
+        vice: picks.picks.find((p) => p.is_vice_captain)?.element,
+        bank: picks.entry_history?.bank ?? null,
+        free: null,
+        sell: {},
+        chips: [],
+        previousFreeHit: picks.active_chip === "freehit",
+      };
+    }
+    app.get(base + "/manager/:id", route(async req => {
+      const { id } = req.params;
+      const gw = latestPublishedWeek(id);
+      const history = await read("entry/" + id + "/history/");
+      const scores = Object.fromEntries(
+        (history.current || []).map(r => [r.event, r.points - (r.event_transfers_cost || 0)]),
+      );
+      const team = await publishedTeam(id, gw);
+      return team ? { scores, gw, team } : { scores };
+    }));
+    app.get(base + "/rival/:id/:free", route(async (req, res) => {
+      const data = latest();
+      const { id, free } = req.params;
+      if (!/^[0-5]$/.test(free)) throw problem(400, "Choose between zero and five free transfers.");
+      let gw = latestPublishedWeek(id);
+      let team = await publishedTeam(id, gw);
+      if (team?.previousFreeHit) {
+        gw -= 1;
+        team = await publishedTeam(id, gw);
+      }
+      if (!team || team.bank == null) throw problem(422, "This team has no published squad and bank balance yet.");
+      const players = new Map(data.players.map(p => [p.id, p]));
+      if (team.ids.some(id => !players.has(id))) throw problem(422, "Some published players are missing from this forecast.");
+      const sell = Object.fromEntries(team.ids.map(id => [id, players.get(id).price]));
+      const advice = await calculate(data, {
+        revision: data.revision, advice: true, horizon: 3, maxHit: 0,
+        team: { ...team, free: Number(free), sell },
+      }, res);
+      const row = advice.rows.find(row => row.id === advice.suggested);
+      if (!row) throw problem(422, advice.notes.join(" ") || "No recommendation is available for this squad.");
+      const name = id => players.get(id).name;
+      const end = data.weeks[advice.span - 1];
+      return {
+        week: data.weeks[0], action: row.id === "0" ? "Keep the squad" : row.label,
+        moves: row.pick.moves.map(m => name(m.out) + " → " + name(m.in)),
+        captaincy: "Captain " + name(row.pick.captain) + " · Vice " + name(row.pick.vice),
+        projection: row.pick.points.toFixed(1) + " projected points in GW" + data.weeks[0]
+          + " · " + (row.gain >= 0 ? "+" : "") + row.gain.toFixed(1) + " vs rolling over GW" + data.weeks[0] + "–" + end,
+        assumptions: "Based on published GW" + gw + " picks and £" + (team.bank / 10).toFixed(1)
+          + "m in the bank. Assumes " + free + " free transfer" + (free === "1" ? "" : "s")
+          + ", current market selling prices, no chips and no hits.",
+      };
+    }));
   }
   return {
     register,

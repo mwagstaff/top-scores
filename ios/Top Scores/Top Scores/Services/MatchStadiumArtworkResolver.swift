@@ -102,6 +102,7 @@ struct MatchStadiumArtworkResolver: Sendable {
         return catalog.teams
             .sorted(by: { $0.key < $1.key })
             .first { entry in
+                (teamID?.isEmpty != false || entry.value.sourceTeamIDs.isEmpty) &&
                 ([entry.value.name] + entry.value.aliases)
                     .contains { TeamIdentityStore.normalizedKey($0) == targetName }
             }?

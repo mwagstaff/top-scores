@@ -271,7 +271,19 @@ struct FantasyChip: Hashable, Sendable {
         normalizedCode == "bboost"
     }
 
+    nonisolated var badgeExplanation: String {
+        if isWildcard { return "Make unlimited transfers to rebuild your entire squad." }
+        switch normalizedCode {
+        case "freehit": return "Change your squad for one Gameweek only, then return to your previous squad."
+        case "bboost": return "Score points from all 15 players in your squad for one Gameweek."
+        case "3xc": return "Your captain scores triple points instead of double."
+        default: return ""
+        }
+    }
+
     nonisolated var badgeAssetName: String? {
+        if normalizedCode == "freehit" { return "FPLFreeHitBadge" }
+        if isBenchBoost { return "FPLBenchBoostBadge" }
         if isWildcard { return "FPLWildcardBadge" }
         if isTripleCaptain { return "FPLTripleCaptainBadge" }
         return nil

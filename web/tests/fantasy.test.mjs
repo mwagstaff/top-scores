@@ -194,3 +194,16 @@ test('player detail splits a double gameweek forecast and leaves unscheduled xP 
   const data = await service.player(1);
   assert.deepEqual(data.fixtures.map(f=>f.xp),[2.9,2.9,null]);
 });
+
+test('league chip badges use the requested page and gameweek even when another entry has no picks', async () => {
+  const replies = new Map([
+    ['leagues-classic/7/standings/?page_standings=2', { standings: { results: [{ entry: 11 }, { entry: 12 }, { entry: 13 }] } }],
+    ['entry/11/event/15/picks/', { active_chip: 'bboost' }],
+    ['entry/12/event/15/picks/', { active_chip: null }],
+  ]);
+  const service = createFantasyService(async url => {
+    const data = replies.get(url.split('/api/')[1]);
+    return Response.json(data || {}, { status: data ? 200 : 404 });
+  });
+  assert.deepEqual(await service.leagueChips(7, 2, 15), { 11: 'bboost' });
+});

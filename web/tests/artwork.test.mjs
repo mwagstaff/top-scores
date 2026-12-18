@@ -58,3 +58,13 @@ test("artwork variants are bounded, cached and limited to catalogue images", asy
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("stadium aliases cannot override conflicting BSD IDs", async () => {
+  const { selectStadium } = await import("../src/client/stadium.ts");
+  const catalog = {
+    teams: { milan: { name: "Inter Milan", aliases: ["Inter"], source_team_ids: ["77"] } },
+    assets: [{ id: "san-siro", role: "team", team_ids: ["milan"] }],
+  };
+  assert.equal(selectStadium(catalog, "Inter", "398"), undefined);
+  assert.equal(selectStadium(catalog, "Inter")?.id, "san-siro");
+});

@@ -7305,3 +7305,20 @@ test("filterCanonicalLiveActivityMatchesForUser hides FA Cup early rounds unless
     reason: "fa_cup_early_round_filtered_out",
   });
 });
+
+test("the QPR–Watford Live Activity uses QPR with the club's badge", () => {
+  const state = __testHooks.buildLiveActivityContentState("multi_live", [{
+    match_details_id: "qpr-watford",
+    date: "2026-12-12",
+    time: "12:30",
+    league: "Championship",
+    home_team: "Queens Park Rangers",
+    away_team: "Watford",
+    home_score: 2,
+    away_score: 2,
+    score_status: "80'",
+  }], 0, Date.parse("2026-12-12T14:13:00Z"));
+  assert.equal(state.matches[0].homeTeam, "QPR");
+  assert.ok(["QPR", "Queens Park Rangers"].includes(state.matches[0].homeLogoKey));
+  assert.equal(state.matches[0].awayTeam, "Watford");
+});

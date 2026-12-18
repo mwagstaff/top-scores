@@ -320,9 +320,11 @@ struct TeamDetailsTests {
         )
         let finished = makeMatch(id: "finished", date: "2099-08-17")
 
+        let namesake = Match(date: "2099-08-19", time: "20:00", homeTeam: "Sevilla", awayTeam: "Opponent",
+                             homeTeamId: "999", league: "La Liga", tvChannels: [])
         let fixtures = TeamDetailsMatchResolver.upcomingFixtures(
             context: context,
-            from: [later, finished, next],
+            from: [later, finished, next, namesake],
             now: makeDate(year: 2099, month: 8, day: 17)
         )
 

@@ -42,6 +42,7 @@ export function selectStadium(
       )) ||
     (name &&
       keys.find((key) =>
+        (!teamId || (!catalog.teams[key].bsd_team_id && !catalog.teams[key].source_team_ids?.length)) &&
         [catalog.teams[key].name, ...(catalog.teams[key].aliases || [])].some(
           (alias) => normalized(alias) === normalized(name),
         ),

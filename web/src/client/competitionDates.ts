@@ -2,7 +2,7 @@ import { normalizeMatch } from './api';
 import { isMatchAbandoned, isMatchFinished, isMatchLive } from './matchState';
 import { browserTimeZone, ukChannels, moveDate, dateLabel, matchesSearchQuery } from './football';
 import type { Match } from './types';
-type DateFilters = { scope?: false | 'top' | 'epl'; tv?: boolean; query?: string; leagues?: string[] };
+type DateFilters = { scope?: false | string; tv?: boolean; query?: string; leagues?: string[] };
 function matchesFilters(match: Match, names: string[], results: boolean, filters: DateFilters) {
   const finished = isMatchFinished(match) || isMatchAbandoned(match);
   return (!names.length || names.includes(match.league))
@@ -12,6 +12,7 @@ function matchesFilters(match: Match, names: string[], results: boolean, filters
     && matchesSearchQuery(match, filters.query || '');
 }
 function applyScope(query: URLSearchParams, filters: DateFilters) {
+  if (filters.scope && filters.scope.startsWith('view_option=')) query.set('view_option', filters.scope.slice(12));
   if (filters.scope === 'top') query.set('view_option', 'preset:top-teams');
   if (filters.scope === 'epl') query.set('epl_only', 'true');
 }

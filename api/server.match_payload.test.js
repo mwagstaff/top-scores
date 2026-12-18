@@ -4923,3 +4923,29 @@ test("match detail normalization preserves match ratings separately from scoutin
   assert.equal(stats.goals, 0);
   assert.equal(stats.expected_goals, null);
 });
+
+test("fixture filters honour BSD IDs over shared aliases and retain home associations in Europe", () => {
+  const teams = [
+    { id: "inter", name: "Inter Milan", aliases: ["Inter"], source_team_ids: ["77"] },
+    { id: "newcastle-united", name: "Newcastle United", aliases: ["Newcastle"], source_team_ids: ["4"], competition_ids: ["premier-league"] },
+  ];
+  const context = buildFixtureViewFilterContext({
+    premierLeagueTeams: ["Newcastle United"], manualMappings: new Map(),
+    teamCatalogSnapshot: { teams, byID: new Map(teams.map(team => [team.id, team])) },
+    clubEloTeams: [
+      { Name: "Inter Milan", BsdId: "77", Elo: 1979, Country: "ITALY" },
+      { Name: "Hearts", BsdId: "231", Elo: 1579, Country: "SCO" },
+    ],
+  });
+  const fixture = { league: "UEFA Conference League", home_team: "Inter", home_team_id: "398", away_team: "AGF", away_team_id: "2372" };
+  assert.equal(matchPassesTopTeamsPreset(fixture, context), false);
+  assert.equal(matchPassesTopTeamsPreset({ ...fixture, home_team_id: "77" }, context), true);
+  assert.equal(matchPassesTopTeamsPreset({ ...fixture, home_team: "Pafos", away_team: "Hearts", away_team_id: "231" }, context), true);
+  assert.equal(matchPassesFixtureViewOptions(fixture, ["team:inter"], context), false);
+  assert.equal(matchPassesFixtureViewOptions({ ...fixture, home_team_id: null }, ["team:inter"], context), true);
+  assert.equal(matchPassesCategoryFilters({ ...fixture, home_team: "Newcastle" }, {
+    eplOnly: true, isPremierLeagueTeam: context.isPremierLeagueTeam,
+  }), false);
+  assert.equal(context.isPremierLeagueTeam("Newcastle", "3097"), false);
+  assert.equal(context.isPremierLeagueTeam("Different display name", "4"), true);
+});

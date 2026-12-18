@@ -7,6 +7,7 @@ import { useForecast } from "../scoutCache";
 import type { useFantasyPreferences } from "../fantasySync";
 import { chipName, fetchFantasy, money } from "../fantasyData";
 import {
+  alignScoutRow,
   allChips,
   base,
   date,
@@ -105,7 +106,63 @@ function Modal({ title, close, children }: { title: string; close: () => void; c
     </dialog>
   );
 }
-function Search({ players, choose }: { players: Player[]; choose: (id: number) => void }) {
+type RivalAdvice = {
+  week: number; action: string; moves: string[]; captaincy: string; projection: string; assumptions: string;
+};
+
+function RivalOption({ id }: { id: number }) {
+  const { data } = useRead<{ name: string }>("/api/fpl/profile/" + id, 0);
+  return <option value={id}>{data?.name || "Team"} · {id}</option>;
+}
+
+function RivalScout({ rivals, close }: { rivals: number[]; close: () => void }) {
+  const [selected, select] = useState(String(rivals[0] ?? "manual"));
+  const [manual, enter] = useState("");
+  const [free, transfers] = useState(1);
+  const [request, submit] = useState("");
+  const [attempt, retry] = useState(0);
+  const [feedback, notify] = useState("");
+  const id = selected === "manual" ? manual.trim() : selected;
+  const path = base + "/rival/" + id + "/" + free;
+  const { data, error } = useRead<RivalAdvice>(request === path ? path : null, attempt);
+  const title = "FPL Scout · Team " + id + " · GW" + data?.week;
+  const lines = data ? [title, data.action, ...data.moves, data.captaincy, data.projection, data.assumptions] : [];
+  async function share() {
+    const text = lines.join("\n");
+    try {
+      if (navigator.share) await navigator.share({ title, text });
+      else { await navigator.clipboard.writeText(text); notify("Recommendations copied."); }
+    } catch (e) {
+      if ((e as Error).name !== "AbortError") notify("Select and copy the recommendations below.");
+    }
+  }
+  return <Modal title="Scout a rival" close={close}>
+    <form className="sc-rival-form" onChange={() => { submit(""); notify(""); }} onSubmit={e => {
+      e.preventDefault(); submit(path); retry(n => n + 1);
+    }}>
+      <label>Team<select aria-label="Team" value={selected} onChange={e => select(e.target.value)}>
+        {rivals.map(id => <RivalOption key={id} id={id} />)}
+        <option value="manual">Enter an FPL team ID</option>
+      </select></label>
+      {selected === "manual" && <label>FPL team ID<input required inputMode="numeric" pattern="[1-9][0-9]{0,8}" value={manual} onChange={e => enter(e.target.value)} /></label>}
+      <label>Assumed free transfers<select aria-label="Assumed free transfers" value={free} onChange={e => transfers(Number(e.target.value))}>
+        {[0,1,2,3,4,5].map(n => <option key={n}>{n}</option>)}
+      </select></label>
+      <button className="sc-primary" disabled={!/^[1-9]\d{0,8}$/.test(id)}>Get recommendations</button>
+    </form>
+    {request === path && !data && !error && <CalculationStatus>Scouting team {id}…</CalculationStatus>}
+    {error && <p role="alert">{error}</p>}
+    {data && <section className="sc-rival-result">
+      <small>{title}</small><h3>{data.action}</h3>
+      {data.moves.map(move => <p key={move}><strong>{move}</strong></p>)}
+      <p>{data.captaincy}</p><p>{data.projection}</p><small>{data.assumptions}</small>
+      <button onClick={share}>Share recommendations</button>
+      {feedback && <p role="status">{feedback}</p>}
+    </section>}
+  </Modal>;
+}
+
+function Search({ players, choose, selected }: { players: Player[]; choose: (id: number) => void; selected?: number[] }) {
   const [q, set] = useState("");
   const list = players
     .filter((p) => (p.full + " " + p.name + " " + p.club).toLowerCase().includes(q.toLowerCase()))
@@ -121,7 +178,8 @@ function Search({ players, choose }: { players: Player[]; choose: (id: number) =
       />
       <div className="sc-search">
         {list.map((p) => (
-          <button key={p.id} onClick={() => choose(p.id)}>
+          <button key={p.id} aria-pressed={selected && selected.includes(p.id)} onClick={() => choose(p.id)}>
+            {selected?.includes(p.id) && "✓ "}
             {p.full} · {p.club} · {positions[p.pos]} · {money(p.price)} · {p.weekly[0].points.toFixed(1)}
           </button>
         ))}
@@ -280,13 +338,19 @@ function Pitch({
 }) {
   const players = new Map(data.players.map((p) => [p.id, p])),
     result = data.result;
-  const rows = [1, 2, 3, 4]
+  const raw = [1, 2, 3, 4]
     .map((pos) => pick.ids.slice(0, 11).filter((id) => players.get(id)?.pos === pos))
     .concat([pick.ids.slice(11)]);
+  const [comparison, setComparison] = useState<{ label: string; prior?: number[][] }>({ label });
+  const displayed = useRef(raw);
+  if (comparison.label !== label) setComparison({ label, prior: displayed.current });
+  const rows = raw.map((row, i) => i < 4 ? alignScoutRow(row, comparison.prior?.[i] ?? []) : row);
+  useEffect(() => { displayed.current = rows; }, [rows]);
   const cards = rows.map((ids, i) =>
     ids.map((id, j) => {
       const p = players.get(id);
       if (!p) return null;
+      const changed = comparison.prior && !comparison.prior[i].includes(id);
       const move = pick.moves?.find((m) => m.in === id);
       const role = id === pick.captain ? "C" : id === pick.vice ? "V" : undefined;
       const fixtures = p.details.filter((f) => f.gw === data.weeks[week]);
@@ -296,6 +360,7 @@ function Pitch({
         points + (result ? " → " + result.actual[id] + (result.used.includes(id) ? " ✓" : "") : "");
       const label = [
         p.full,
+        changed && "Changed since previous view",
         move && "Transferred in for " + players.get(move.out)?.name,
         p.club,
         role === "C" ? "Captain" : role ? "Vice captain" : "",
@@ -307,12 +372,12 @@ function Pitch({
       ]
         .filter(Boolean)
         .join(", ");
-      const badge = move && (
-        <em className="sc-in-badge" title={"Replaces " + players.get(move.out)?.name}>
-          ↑ IN
+      const badge = move ? (
+        <em className={changed ? "sc-in-badge sc-change-badge" : "sc-in-badge"} title={"Replaces " + players.get(move.out)?.name}>
+          {changed ? "✦ ↑ IN" : "↑ IN"}
         </em>
-      );
-      const className = "sc-player" + (move ? " sc-incoming" : "");
+      ) : changed ? <em className="sc-change-badge">✦ Changed</em> : null;
+      const className = "sc-player" + (move ? " sc-incoming" : "") + (changed ? " sc-changed" : "");
       if (table)
         return (
           <button key={id} className={className} onClick={() => open(id)} aria-label={label}>
@@ -561,7 +626,8 @@ export default function ScoutScreen({
     manager = sync.preferences.manager;
   const [refresh, setRefresh] = useState(0),
     [archive, viewArchive] = useState<History>(),
-    [history, showHistory] = useState(false);
+    [history, showHistory] = useState(false),
+    [rival, showRival] = useState(false);
   const latest = useForecast(seed?.scout, refresh),
     old = useRead<Snapshot>(
       archive ? base + "/history/" + archive.gw + "?season=" + archive.season : null,
@@ -603,6 +669,7 @@ export default function ScoutScreen({
   useEffect(() => {
     if (!active) {
       viewArchive(undefined);
+      showRival(false);
       showHistory(false);
     }
   }, [active]);
@@ -641,9 +708,11 @@ export default function ScoutScreen({
               >
                 {history || archive ? "Upcoming picks" : "Performance"}
               </button>
+              {!archive && !history && latest.data && !waiting && Date.parse(latest.data.deadline) > Date.now() && <button onClick={() => showRival(true)}>Scout a rival</button>}
               <button onClick={() => setRefresh((v) => v + 1)}>Refresh</button>
             </div>
           </header>
+          {rival && <RivalScout rivals={sync.preferences.rivals} close={() => showRival(false)} />}
           {(history || archive) && (
             <Performance
               rows={past.data?.rows || []}
@@ -750,7 +819,8 @@ function Board({
     [hits, allow] = useState(false);
   const [locks, lock] = useState(emptyLocks),
     [view, select] = useState("Scout picks"),
-    [dialog, open] = useState<number | "edit" | "search">(),
+    [dialog, open] = useState<number | "edit" | "search" | "include" | "exclude">(),
+    [selectedPlayers, setSelectedPlayers] = useState<number[]>([]),
     [plan, setPlan] = useState<Plan>(),
     [error, setError] = useState(""),
     [waiting, wait] = useState(false),
@@ -883,7 +953,7 @@ function Board({
       : data[mode === "unlimited" ? "unlimited" : "standard"];
   const choices: [string, Pick | undefined][] = [
     ["Scout picks", scout],
-    ["With recommendations", row?.pick],
+    ["Recommended changes", row?.pick],
     ["Your team", advice?.current ?? valid?.current],
     ["Best existing XI", advice?.best ?? valid?.best],
     ["Recommended transfers", valid?.plans[0]],
@@ -987,7 +1057,7 @@ function Board({
           aria-pressed={row === r}
           onClick={() => {
             choose(r.id);
-            preview("With recommendations");
+            preview("Recommended changes");
             closeSheet();
           }}
         >
@@ -1006,6 +1076,7 @@ function Board({
       <small>Best XI and captain each week · Current prices · Check availability before the deadline.</small>
     </section>
   );
+  const squadPreferences = team ? preferences : locks;
   const activeLocks = personal ? preferences : locks;
   const changeLocks = (next: typeof locks) => {
     if (personal) {
@@ -1144,14 +1215,14 @@ function Board({
                       [
                         "Scout picks",
                         view === "Your team" ? "Your team" : "Best existing XI",
-                        "With recommendations",
+                        "Recommended changes",
                       ].includes(title),
                     )
                     .map(([title, option]) => (
                       <button
                         key={title}
                         aria-pressed={
-                          label === title || (title === "With recommendations" && label === "Recommended transfers")
+                          label === title || (title === "Recommended changes" && label === "Recommended transfers")
                         }
                         title={option ? lineupTabTitle(title) : "Enter squad details for " + lineupTabTitle(title)}
                         aria-label={
@@ -1160,7 +1231,7 @@ function Board({
                             ? ", " + option.points.toFixed(1) + " projected points"
                             : ", enter squad details")
                         }
-                        disabled={!option && (!ready || waiting)}
+                        disabled={!option && (!ready || waiting || (!!team && title === "Recommended changes" && (!response || (advice?.pending && !response.error))))}
                         onClick={() => {
                           select(title);
                           if (!option) open("edit");
@@ -1175,11 +1246,6 @@ function Board({
                 </div>
               )}
 
-              {(label === "Best existing XI" || label === "Your team") && (
-                <button onClick={() => select(label === "Your team" ? "Best existing XI" : "Your team")}>
-                  {label === "Your team" ? "Show best XI" : "Show submitted line-up"}
-                </button>
-              )}
               <Pitch
                 label={custom && label === "Scout picks" ? "Custom Scout picks" : label}
                 table={table}
@@ -1192,6 +1258,11 @@ function Board({
                   open(id);
                 }}
               />
+              {(label === "Best existing XI" || label === "Your team") && (
+                <button onClick={() => select(label === "Your team" ? "Best existing XI" : "Your team")}>
+                  {label === "Your team" ? "Show best XI" : "Show submitted line-up"}
+                </button>
+              )}
               {pick.moves?.map((m) => (
                 <p className="sc-change" key={m.in}>
                   ↑ {name(m.in)} in for {name(m.out)}
@@ -1356,12 +1427,26 @@ function Board({
                         Captain {name(row.pick.captain)} · Vice {name(row.pick.vice)}
                       </small>
                       <div className="sc-controls sc-actions">
-                        <button className="sc-primary sc-wide" onClick={() => preview("With recommendations")}>
+                        <button className="sc-primary sc-wide" onClick={() => preview("Recommended changes")}>
                           Preview on pitch
                         </button>
                         <button onClick={() => setSheet("Review plan")}>Review plan</button>
                       </div>
                     </>
+                  )}
+                  <div className="sc-controls">
+                    {(["include", "exclude"] as const).map(action => (
+                      <button key={action} disabled={!ready} onClick={() => {
+                        setSelectedPlayers(squadPreferences[action === "include" ? "locked" : "exclude"]);
+                        open(action);
+                      }}>{action === "include" ? "Include players" : "Exclude players"}</button>
+                    ))}
+                  </div>
+                  {!!squadPreferences.locked.length && (
+                    <p>Must include: {squadPreferences.locked.map(name).join(", ")}</p>
+                  )}
+                  {!!squadPreferences.exclude.length && (
+                    <p>Excluded: {squadPreferences.exclude.map(name).join(", ")}</p>
                   )}
                   <div className="sc-controls">
                     <button className="sc-compact sc-primary" onClick={() => setSheet("Compare plans")}>
@@ -1422,7 +1507,7 @@ function Board({
                   key={title}
                   disabled={!p}
                   aria-pressed={
-                    label === title || (title === "With recommendations" && label === "Recommended transfers")
+                    label === title || (title === "Recommended changes" && label === "Recommended transfers")
                   }
                   onClick={() => preview(title)}
                 >
@@ -1772,7 +1857,7 @@ function Board({
               <button
                 disabled={!row || wanted !== row.id}
                 onClick={() => {
-                  preview("With recommendations");
+                  preview("Recommended changes");
                   closeSheet();
                 }}
               >
@@ -1800,7 +1885,7 @@ function Board({
               <p>Check prices and confirm your moves in Fantasy Premier League.</p>
               <button
                 onClick={() => {
-                  preview("With recommendations");
+                  preview("Recommended changes");
                   closeSheet();
                 }}
               >
@@ -1836,6 +1921,40 @@ function Board({
               open(undefined);
             }}
           />
+        </Modal>
+      )}
+      {(dialog === "include" || dialog === "exclude") && (
+        <Modal title={dialog === "exclude" ? "Exclude players" : "Include players"} close={() => open(undefined)}>
+          <p>{dialog === "exclude" ? "Choose players to leave out of the squad, including the bench." : "Choose players to keep in the 15-player squad."}</p>
+          {selectedPlayers.length > 0 && (
+            <div className="sc-controls">
+              {selectedPlayers.map(id => (
+                <button key={id} aria-label={"Remove " + name(id)} onClick={() => setSelectedPlayers(toggle(selectedPlayers, id))}>
+                  {name(id)} ×
+                </button>
+              ))}
+            </div>
+          )}
+          <Search players={data.players.filter(p => dialog === "exclude" || p.available || selectedPlayers.includes(p.id))}
+            selected={selectedPlayers} choose={id => setSelectedPlayers(toggle(selectedPlayers, id))} />
+          <button className="sc-primary" onClick={() => {
+            const next = { ...squadPreferences };
+            if (dialog === "exclude") {
+              next.exclude = selectedPlayers;
+              next.locked = next.locked.filter(id => !selectedPlayers.includes(id));
+              next.start = next.start.filter(id => !selectedPlayers.includes(id));
+              if (next.captain && selectedPlayers.includes(next.captain)) next.captain = undefined;
+            } else {
+              next.locked = selectedPlayers;
+              next.exclude = next.exclude.filter(id => !selectedPlayers.includes(id));
+            }
+            if (team) {
+              prefer(next);
+              choose(undefined);
+              preview("Recommended changes");
+              open(undefined);
+            } else setLocks(next);
+          }}>Build squad</button>
         </Modal>
       )}
       {dialog === "search" && (

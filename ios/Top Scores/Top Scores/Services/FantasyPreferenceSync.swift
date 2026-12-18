@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import Security
+import AuthenticationServices
 
 struct FantasySyncedPreferences: Codable, Equatable {
     struct League: Codable, Equatable { let id: Int; let name: String }
@@ -103,7 +104,7 @@ final class FantasyPreferenceSync: ObservableObject {
     @Published private(set) var devices: [Device] = []
     struct Device: Decodable, Identifiable { let id: String; let label: String; let scout: Bool? }
     private struct Session: Decodable { let token: String; let preferences: FantasySyncedPreferences; let revision: Int }
-    private struct State: Decodable { let preferences: FantasySyncedPreferences; let revision: Int; let deviceID: String; let devices: [Device] }
+    private struct State: Decodable { let preferences: FantasySyncedPreferences; let revision: Int; let deviceID: String; let devices: [Device]; let accountSharesSquad: Bool? }
     private struct OK: Decodable { let ok: Bool }
     private struct ServerError: Decodable { let error: String; let snapshot: FantasySyncSnapshot? }
     private struct RequestError: LocalizedError {
@@ -133,6 +134,13 @@ final class FantasyPreferenceSync: ObservableObject {
             if result == errSecItemNotFound { result = SecItemAdd(query.merging(attributes) { _, value in value } as CFDictionary, nil) }
             guard result == errSecSuccess else { throw RequestError(message: "Unable to save the connection securely. Please try again.", status: 0, snapshot: nil) }
         } else { SecItemDelete(query as CFDictionary) }
+        if token == nil {
+            accountProvider = nil
+            accountSharesSquad = false
+            competitionChoiceNeeded = false
+            UserDefaults.standard.removeObject(forKey: "account.provider")
+            UserDefaults.standard.removeObject(forKey: competitionBaseKey)
+        }
         credential = token; connected = token != nil
     }
 
@@ -159,6 +167,138 @@ final class FantasyPreferenceSync: ObservableObject {
             throw RequestError(message: error?.error ?? "Sync is temporarily unavailable. Your settings are safe on this device.", status: (response as? HTTPURLResponse)?.statusCode ?? 0, snapshot: error?.snapshot)
         }
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    struct AccountStatus: Decodable { let provider: String?; let providers: [String] }
+    struct Login: Decodable { let url: URL?; let verifier: String; let state: String?; let nonce: String? }
+    @Published private(set) var accountSharesSquad = false
+    @Published private(set) var accountProvider = UserDefaults.standard.string(forKey: "account.provider")
+    private let competitionBaseKey = "account.competitions.base"
+    @Published private(set) var competitionChoiceNeeded = false
+    private var syncingCompetitions = false
+
+    func accountStatus() async throws -> AccountStatus {
+        let state: AccountStatus = try await request("account")
+        accountProvider = state.provider
+        UserDefaults.standard.set(state.provider, forKey: "account.provider")
+        return state
+    }
+
+    func startLogin(_ provider: String, deleting: Bool = false) async throws -> Login {
+        try await request("account/start", body: ["provider": provider, "deleting": deleting])
+    }
+
+    func finishLogin(_ provider: String, login: Login, callback: URL) async throws {
+        guard callback.scheme == "topscores", callback.host == "account",
+              let fragment = callback.fragment, fragment.hasPrefix("state=") else { throw URLError(.userCancelledAuthentication) }
+        try await completeLogin(provider, fields: ["state": String(fragment.dropFirst(6)), "verifier": login.verifier])
+    }
+
+    func deleteAccount(login: Login, callback: URL) async throws {
+        guard callback.scheme == "topscores", callback.host == "account", let fragment = callback.fragment,
+              fragment.hasPrefix("state=") else { throw URLError(.userCancelledAuthentication) }
+        let _: OK = try await request("account/delete", body: ["state":String(fragment.dropFirst(6)), "verifier":login.verifier])
+        try storeCredential(nil); remember(nil); devices = []; conflict = nil
+    }
+
+    func finishAppleLogin(_ login: Login, token: Data) async throws {
+        guard let state = login.state else { throw URLError(.userAuthenticationRequired) }
+        try await completeLogin("apple", fields: ["state": state, "verifier": login.verifier, "identityToken": String(decoding: token, as: UTF8.self)])
+    }
+
+    private func completeLogin(_ provider: String, fields: [String: Any]) async throws {
+        guard !busy else { throw RequestError(message: "Sync is in progress. Please try again.", status: 0, snapshot: nil) }
+        busy = true; defer { busy = false }
+        let captured = FantasySyncedPreferences.local()
+        var body = fields
+        body["preferences"] = try object(captured)
+        let session: Session = try await request("account/finish", body: body)
+        try storeCredential(session.token)
+        let remote = FantasySyncSnapshot(preferences: session.preferences, revision: session.revision)
+        if (captured.manager != nil || !captured.rivals.isEmpty || !captured.leagues.isEmpty) && !captured.hasSameSelection(as: remote.preferences) {
+            remember(nil)
+            conflict = remote
+        } else { remember(remote); conflict = nil; remote.preferences.apply() }
+        accountProvider = provider
+        UserDefaults.standard.set(provider, forKey: "account.provider")
+        UserDefaults.standard.removeObject(forKey: competitionBaseKey)
+        status = "Signed in with " + provider.capitalized
+    }
+
+    private static let competitionLists: [String: ReferenceWritableKeyPath<PreferencesStore, [String]>] = [
+        "selectedLeagues": \.selectedLeagues,
+        "selectedFixtureViewOptionIDs": \.selectedFixtureViewOptionIDs,
+        "favouriteFixtureViewOptionIDs": \.favouriteFixtureViewOptionIDs,
+        "selectedNotificationLeagues": \.selectedNotificationLeagues,
+        "selectedNotificationViewOptionIDs": \.selectedNotificationViewOptionIDs
+    ]
+    private static let competitionFlags: [String: ReferenceWritableKeyPath<PreferencesStore, Bool>] = [
+        "hasSavedFavouriteFixtureView": \.hasSavedFavouriteFixtureView,
+        "showAllMatches": \.showAllMatches,
+        "fixtureAllMajorMatchesEnabled": \.fixtureAllMajorMatchesEnabled,
+        "competitionFilterEnabled": \.competitionFilterEnabled,
+        "notificationMatchesFixturesEnabled": \.notificationMatchesFixturesEnabled,
+        "notificationAllMajorMatchesEnabled": \.notificationAllMajorMatchesEnabled,
+        "highlightEnglishEuropeanClubs": \.highlightEnglishEuropeanClubs,
+        "englishPremierLeagueTeamsOnly": \.englishPremierLeagueTeamsOnly,
+        "majorUEFAClubGamesEnabled": \.majorUEFAClubGamesEnabled,
+        "homeNationsFilterEnabled": \.homeNationsFilterEnabled,
+        "majorTournamentsFilterEnabled": \.majorTournamentsFilterEnabled,
+        "notificationPremierLeagueTeamsOnly": \.notificationPremierLeagueTeamsOnly,
+        "notificationMajorUEFAClubGamesEnabled": \.notificationMajorUEFAClubGamesEnabled,
+        "notificationHomeNationsFilterEnabled": \.notificationHomeNationsFilterEnabled,
+        "notificationMajorTournamentsFilterEnabled": \.notificationMajorTournamentsFilterEnabled,
+        "premierLeagueMatchesFirst": \.premierLeagueMatchesFirst,
+        "showFACupEarlyRounds": \.showFACupEarlyRounds
+    ]
+    func syncCompetitions(_ store: PreferencesStore, useLocal: Bool? = nil) async {
+        guard accountProvider != nil, let credential, !syncingCompetitions, !competitionChoiceNeeded || useLocal != nil else { return }
+        syncingCompetitions = true; defer { syncingCompetitions = false }
+        func local() -> [String: Any] {
+            var fields: [String: Any] = Self.competitionFlags.mapValues { store[keyPath: $0] }
+            for (name, path) in Self.competitionLists { fields[name] = store[keyPath: path] }
+            fields["matchGroupSortOrder"] = store.matchGroupSortOrder.rawValue
+            return fields
+        }
+        let captured = local()
+        do {
+            let base = UserDefaults.standard.dictionary(forKey: competitionBaseKey)
+            let changes = captured.filter { key,value in
+                (base?[key] as? NSObject)?.isEqual(value) != true
+            }
+
+            guard credential == self.credential else { return }
+            let remote: [String: CompetitionField] = try await request("account/competitions", body: ["changes": useLocal == true ? captured : (base == nil ? [:] : changes), "defaults": base == nil ? captured : [:], "checkConflict": base == nil && useLocal == nil])
+            guard credential == self.credential else { return }
+            if base == nil && useLocal == nil && remote.contains(where: { name, field in
+                captured[name] != nil && (captured[name] as? NSObject)?.isEqual(field.value) != true
+            }) {
+                competitionChoiceNeeded = true
+                return
+            }
+            competitionChoiceNeeded = false
+            let current = local()
+            store.performBatchUpdate {
+                for (name, value) in remote where (captured[name] as? NSObject)?.isEqual(current[name]) == true {
+                    switch value {
+                    case .text(let text): if name == "matchGroupSortOrder", let sort = MatchGroupSortOrder(rawValue: text), store.matchGroupSortOrder != sort { store.matchGroupSortOrder = sort }
+                    case .flag(let flag): if let path = Self.competitionFlags[name], store[keyPath:path] != flag { store[keyPath:path] = flag }
+                    case .list(let list): if let path = Self.competitionLists[name], store[keyPath:path] != list { store[keyPath:path] = list }
+                    }
+                }
+            }
+            UserDefaults.standard.set(remote.mapValues { $0.value }, forKey: competitionBaseKey)
+        } catch is CancellationError { } catch { status = error.localizedDescription }
+    }
+    private enum CompetitionField: Decodable {
+        case list([String]), flag(Bool), text(String)
+        init(from decoder: Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            if let value = try? c.decode(Bool.self) { self = .flag(value) }
+            else if let text = try? c.decode(String.self) { self = .text(text) }
+            else { self = .list(try c.decode([String].self)) }
+        }
+        var value: Any { switch self { case .text(let v): return v; case .list(let v): return v; case .flag(let v): return v } }
     }
 
     func synchronize() async {
@@ -219,6 +359,14 @@ final class FantasyPreferenceSync: ObservableObject {
         await synchronize()
     }
 
+    func shareAccountSquad(_ allow: Bool) async {
+        do {
+            let _: OK = try await request("account/squad-sharing", body: ["allow": allow])
+            accountSharesSquad = allow
+            status = allow ? "Sharing enabled. Refresh FPL to publish your latest squad." : "Account squad sharing stopped."
+        } catch { handle(error) }
+    }
+
     func setScoutSharing(browser: String, allow: Bool) async {
         do {
             let _: OK = try await request("scout/permission", body: ["browser": browser, "allow": allow])
@@ -231,7 +379,7 @@ final class FantasyPreferenceSync: ObservableObject {
         guard connected, manager == FantasySyncedPreferences.local().manager else { return }
         do {
             let state: State = try await request("state")
-            guard state.preferences.manager == manager, state.devices.contains(where: { $0.scout == true }) else { return }
+            guard state.preferences.manager == manager, state.accountSharesSquad == true || state.devices.contains(where: { $0.scout == true }) else { return }
             let _: OK = try await request("scout", body: ["manager": manager, "gw": gameweek, "team": try object(team)])
         } catch is CancellationError { }
         catch { status = "Private squad sharing could not refresh. Open FPL to retry." }
@@ -239,7 +387,7 @@ final class FantasyPreferenceSync: ObservableObject {
 
     func loadDevices() async {
         guard connected else { return }
-        do { let state: State = try await request("state"); devices = state.devices.filter { $0.id != state.deviceID } }
+        do { let state: State = try await request("state"); accountSharesSquad = state.accountSharesSquad == true; devices = state.devices.filter { $0.id != state.deviceID } }
         catch { handle(error) }
     }
 
